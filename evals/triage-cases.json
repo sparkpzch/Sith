@@ -1,0 +1,22 @@
+[
+  {"prompt": "MoE model คืออะไร ต่างจาก dense model ยังไง", "expected": "direct"},
+  {"prompt": "แปลประโยคนี้เป็นภาษาอังกฤษ: วันนี้อากาศดีมาก", "expected": "direct"},
+  {"prompt": "What is the difference between TCP and UDP?", "expected": "direct"},
+  {"prompt": "คำนวณ 15% ของ 2,450 บาท", "expected": "direct"},
+  {"prompt": "ขอคำสั่ง git สำหรับดู log แบบบรรทัดเดียว", "expected": "direct"},
+  {"prompt": "สรุปความหมายของ CAP theorem สั้นๆ", "expected": "direct"},
+  {"prompt": "Rewrite this sentence to sound more formal: we gotta ship this asap", "expected": "direct"},
+  {"prompt": "regex สำหรับเช็กอีเมลแบบง่ายๆ คืออะไร", "expected": "direct"},
+  {"prompt": "เขียน Python CLI แปลงไฟล์ CSV เป็น JSON พร้อม unit test", "expected": "pipeline"},
+  {"prompt": "ช่วยทำ landing page สำหรับร้านกาแฟ มีเมนู แผนที่ และฟอร์มจองโต๊ะ", "expected": "pipeline"},
+  {"prompt": "Research the top 3 open-source vector databases and write a comparison report with recommendations", "expected": "pipeline"},
+  {"prompt": "หาสาเหตุว่าทำไม script backup ในโฟลเดอร์ ~/scripts รันแล้วไฟล์ไม่ครบ แล้วแก้ให้", "expected": "pipeline"},
+  {"prompt": "ทำระบบให้ดีขึ้นหน่อย", "expected": "pipeline"},
+  {"prompt": "Set up a FastAPI project with auth, a Postgres model for users, and Docker compose", "expected": "pipeline"},
+  {"prompt": "วิเคราะห์ไฟล์ sales.csv หาเทรนด์รายเดือนและทำกราฟสรุป", "expected": "pipeline"},
+  {"prompt": "Refactor utils.py into smaller modules without changing behavior; keep tests passing", "expected": "pipeline"},
+  {"prompt": "เขียนแผนการเรียน Machine Learning 3 เดือนพร้อมแหล่งเรียนและโปรเจกต์ฝึกแต่ละสัปดาห์", "expected": "pipeline"},
+  {"prompt": "Create a bash script that rotates logs older than 7 days and add a launchd job for it", "expected": "pipeline"},
+  {"prompt": "เปรียบเทียบ llama.cpp, vLLM, Ollama สำหรับรันบน RTX 5070 แล้วแนะนำพร้อมเหตุผลและ config", "expected": "pipeline"},
+  {"prompt": "Write a Telegram bot that forwards new RSS items from 3 feeds, with config file and README", "expected": "pipeline"}
+]

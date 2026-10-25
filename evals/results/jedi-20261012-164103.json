@@ -1,0 +1,56 @@
+{
+  "summary": {
+    "passed": 1,
+    "total": 1
+  },
+  "cases": [
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164004_8ab21b",
+      "secs": 61,
+      "tools": [
+        "tool_call",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791798048.699857,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-1640-minimalist-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py /Users/pjirawat/Downloads/Hermes/runs/20261012-1640-minimalist-bedroom/scene.blend --has Bed --has Nightstand --has Lamp --render /Users/pjirawat/Downloads/Hermes/runs/20261012-1640-minimalist-bedroom/render.png --min-px 1280"
+          ],
+          "resume": null,
+          "blender": true,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)",
+            "mcp__blender-mcp__get_addon_status",
+            "mcp__blender-mcp__get_scene_info",
+            "mcp__blender-mcp__execute_blender_code",
+            "mcp__blender-mcp__look",
+            "mcp__blender-mcp__search_assets",
+            "mcp__blender-mcp__import_asset"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    }
+  ]
+}

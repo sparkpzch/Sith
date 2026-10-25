@@ -1,0 +1,17 @@
+# secrets & host-specific runtime config
+config/secrets.env
+config/.hosts.json
+
+# runtime output / state
+runs/
+logs/
+
+# caches & OS cruft
+.pytest_cache/
+__pycache__/
+*.pyc
+.DS_Store
+
+# backups
+*.bak
+*.bak-*

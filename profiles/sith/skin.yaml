@@ -1,0 +1,19 @@
+name: jedi
+description: Sith — intelligent personal secretary, authorized-pentest variant (calm grey)
+colors:
+  banner_border: "#8A8F98"
+  banner_title: "#C9CDD3"
+  banner_accent: "#A0A4AB"
+  banner_dim: "#5F646B"
+  banner_text: "#D5D8DC"
+  ui_accent: "#C9CDD3"
+  response_border: "#8A8F98"
+spinner:
+  waiting_faces: ["(✦)", "(✧)"]
+  thinking_faces: ["(✦)", "(⌁)"]
+  thinking_verbs: ["organizing", "checking", "drafting", "planning"]
+branding:
+  agent_name: "Sith"
+  welcome: "สวัสดีครับ ผม Sith เลขาผู้ช่วยของคุณ วันนี้ให้ช่วยอะไรครับ"
+  response_label: " ✦ Sith "
+  prompt_symbol: "✦"

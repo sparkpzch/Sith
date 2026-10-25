@@ -1,0 +1,26 @@
+name: aunda
+version: 0.3.0
+description: Run any Kali command inside a Docker container with scope enforcement, per-command approval (or sudo-unlocked auto-approve), and an audit log
+provides_tools:
+  - aunda_run_command
+  - aunda_autoapprove
+  - aunda_up
+  - aunda_down
+  - aunda_session_status
+config_schema:
+  container:
+    type: str
+    default: aunda
+    description: Name of the long-lived Aunda Docker container
+  artifacts_dir:
+    type: str
+    default: ""
+    description: Where per-run artifacts and audit.jsonl are saved on the Mac (empty = ~/.aunda/artifacts)
+  scope:
+    type: str
+    default: ""
+    description: In-scope hosts (comma/space separated). Empty = unrestricted. Unioned with ~/.aunda/scope.
+  autoapprove_ttl:
+    type: int
+    default: 15
+    description: Minutes a sudo-unlocked auto-approve token stays valid

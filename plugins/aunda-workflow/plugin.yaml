@@ -1,0 +1,7 @@
+name: aunda-workflow
+version: "0.1.0"
+description: "Enforce the Aunda+Burp+CVE pentest workflow: bake the policy into every session, nudge a CVE lookup after each aunda_run_command result, and block the next Aunda command until a web/CVE lookup has run. Fail-open; AUNDA_WORKFLOW_SOFT=1 = warn-only, AUNDA_WORKFLOW_DISABLE=1 = off."
+author: "aunda"
+provides_hooks:
+  - pre_tool_call
+  - transform_tool_result

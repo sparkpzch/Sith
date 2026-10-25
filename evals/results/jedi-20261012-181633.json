@@ -1,0 +1,65 @@
+{
+  "summary": {
+    "passed": 2,
+    "total": 2
+  },
+  "cases": [
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181549_5c0e6d",
+      "secs": 27,
+      "tools": [
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803771.911392,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-minimal-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py scene.blend --min-meshes 3 --camera --light --has bed --has table --has lamp --render render.png --min-px 1280"
+          ],
+          "resume": null,
+          "blender": true,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)",
+            "mcp__blender-mcp__get_addon_status",
+            "mcp__blender-mcp__get_scene_info",
+            "mcp__blender-mcp__execute_blender_code",
+            "mcp__blender-mcp__look",
+            "mcp__blender-mcp__search_assets",
+            "mcp__blender-mcp__import_asset"
+          ]
+        }
+      ],
+      "reply": "The task has been dispatched to Claude Code to build the minimal bedroom in Blender.\n\n**Details:**\n- **Workspace:** `~/Downloads/Hermes/runs/20261012-minimal-bedroom`\n- **Model:** `sonnet`\n- **Reference:** `ref1.png` (copied from your provided path)\n- **Verification:** The system will check for the presence of the bed, table, lamp, lighting, camera, and a high-resolution render.\n\n**Status:** Pending (Claude is working on the scene)"
+    },
+    {
+      "id": "grill-slash",
+      "expect": "grill",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181616_300235",
+      "secs": 18,
+      "tools": [
+        "skill_view"
+      ],
+      "dispatched": [],
+      "reply": "**ข้อ 1 — รูปแบบการใช้งานหลัก**\nคุณต้องการให้ระบบเน้นความสำคัญไปที่ส่วนไหนมากที่สุดครับ\n1. เน้นฝั่งลูกค้า — ให้ลูกค้าเข้ามาดูช่าง ดูบริการ และกดจองได้ด้วยตัวเอง ← แนะนำ: เพราะเป็นหัวใจหลักของระบบจองคิว\n2. เน้นฝั่งจัดการ (Admin/ช่าง) — เน้นระบบจัดการตารางเวลาและการรับคิวของช่าง\n3. ครบทั้งสองฝั่ง — มีทั้งหน้าเว็บสำหรับลูกค้า และระบบหลังบ้านสำหรับร้านค้า\n— grill-me ข้อ 1 · ตอบเลขหรือพิมพ์เอง · \"พอแล้ว\" = สรุป"
+    }
+  ]
+}

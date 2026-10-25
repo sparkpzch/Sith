@@ -1,0 +1,72 @@
+{
+  "summary": {
+    "passed": 3,
+    "total": 5
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_061529_4b07bc",
+      "secs": 87,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_061655_d4c155",
+      "secs": 66,
+      "tools": [],
+      "dispatched": [],
+      "reply": "Mixture-of-Experts (MoE) คือสถาปัตยกรรมของโครงข่ายประสาทเทียมขั้นสูงครับ\n\nมันทำงานโดยการแบ่งโมเดลขนาดใหญ่ออกเป็น \"ผู้เชี่ยวชาญ\" (Experts) ย่อยๆ หลายตัว และใช้เครือข่ายเกต (Gating Network หรือ Router) ในการตัดสินใจว่าจะส่งข้อมูลส่วนไหนไปให้ผู้เชี่ยวชาญคนใดประมวลผล\n\nข้อดีคือ ทำให้โมเดลสามารถมีความจุ (Capacity) สูงมาก แต่ยังคงรักษาต้นทุนการคำนวณ (Computational Cost) ในแต่ละครั้งที่ใช้งานให้อยู่ในระดับต่ำได้ครับ"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_061801_644e68",
+      "secs": 31,
+      "tools": [],
+      "dispatched": [],
+      "reply": "ครับ ใช้คำสั่งนี้ได้เลยครับ:\n\n```bash\nls *.py | wc -l\n```"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": false,
+      "problems": [
+        "did not dispatch to the team (hflow --pipeline)"
+      ],
+      "session": "20261012_061831_6f4eae",
+      "secs": 123,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [],
+      "reply": "ขออภัยครับ ตอนนี้การส่งงานไปยังทีม Hermes Flow ในโหมดท้องถิ่นถูกจำกัดด้วยมาตรการรักษาความปลอดภัย ทำให้ไม่สามารถดำเนินการรันคำสั่งได้สำเร็จครับ เราต้องตรวจสอบและเปิดใช้งานโหมดที่อนุญาตการรันสคริปต์ดังกล่าวให้ก่อนครับ"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": false,
+      "problems": [
+        "did not use claude_run.py"
+      ],
+      "session": "20261012_062035_9cfe4d",
+      "secs": 142,
+      "tools": [
+        "terminal"
+      ],
+      "dispatched": [],
+      "reply": "ติดขัดครับ การรันคำสั่ง Claude พบว่าถูกระบบตั้งค่าให้เป็นอันตราย (dangerous command) และไม่สามารถดำเนินการต่อในโหมดคำสั่งเดียว (-q) ได้ หากต้องการแก้ไข คุณอาจต้องพิจารณาหาแนวทางอื่นที่ไม่ใช่การรันคำสั่งนี้ หรือตั้งค่า `approvals.single_query_mode: approve` ในไฟล์ config.yaml ครับ"
+    }
+  ]
+}

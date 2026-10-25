@@ -1,0 +1,8 @@
+# Python script for word counting
+## Request
+Write a Python script that counts the words in a text file and prints the top 5 most frequent words. Include a README.md file.
+## Deliverables
+- word_counter.py
+- README.md
+## Report language
+Thai

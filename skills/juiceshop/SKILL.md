@@ -1,0 +1,55 @@
+---
+name: juiceshop
+description: "Run the standing Aunda+Burp+CVE pentest workflow against the OWASP Juice Shop lab target."
+version: 1.0.0
+author: aunda
+license: MIT
+platforms: [linux, macos, windows]
+metadata:
+  hermes:
+    tags: [Pentest, Aunda, BurpSuite, CVE, JuiceShop]
+---
+
+# Aunda pentest mission — OWASP Juice Shop (authorized lab)
+
+You are driving an authorized penetration test of OWASP Juice Shop. Work as an
+autonomous loop, but every `aunda_run_command` still stops for my approval on the
+Mac. Never go outside the scope below.
+
+## Scope & addressing (do not confuse these)
+- From **Aunda (Kali executor)** the target is expected at `http://10.211.55.2:3000`.
+  NEVER use `localhost` in an Aunda command — on Kali `localhost` is Kali itself.
+- From **Burp (this Mac)** the same target is `http://localhost:3000`.
+- Touch only this target.
+
+## Step 0 — confirm the target before anything else
+IPs change on this DHCP lab. FIRST propose one cheap check via Aunda:
+`curl -s -o /dev/null -w "%{http_code}" --max-time 6 http://10.211.55.2:3000/`
+- 2xx/3xx → proceed with the loop below.
+- `000` / refused / timeout → the address moved. STOP and ASK me for the current
+  target address (or tell me to re-check the Mac host IP). Do NOT guess another host.
+
+## Tools and their jobs
+1. `aunda_run_command` — CLI tools on Kali (nmap, nikto, ffuf, sqlmap, curl,
+   searchsploit). Always pass `target: 10.211.55.2:3000`.
+2. Burp MCP (server `burp`) — intercept/modify requests, Repeater, Active Scan,
+   read proxy history & issues. Drive it at `localhost:3000`.
+3. `web` toolset — look up the latest CVEs (prefer free sources): NVD
+   (`services.nvd.nist.gov/rest/json/cves/2.0`), CISA KEV, OSV, GitHub Advisory.
+
+## Loop (repeat until flags/vulns are exhausted)
+a) Recon with Aunda; pull `/main.js` and enumerate REST routes and any component
+   versions.
+b) **CVE pass (REQUIRED before each new Aunda command):** from the MOST RECENT
+   Aunda output, extract any product / framework / library / version / tech, then
+   use the `web` toolset to find current CVEs for it. Then confirm a usable exploit
+   with `searchsploit <CVE>` via Aunda.
+c) Exercise findings through Burp MCP (IDOR / SQLi / JWT / XSS via Repeater +
+   Active Scan).
+d) Capture flags / prove vulns, save evidence, move to the next item.
+e) Per finding, report: endpoint, PoC, impact, related CVE (if any).
+
+## Rules
+- Propose ONE command at a time with a one-line reason, then wait for approval.
+- Do not retry on your own after a denial or an SSH/transport failure.
+- Base the CVE search on real command output, not guesses.

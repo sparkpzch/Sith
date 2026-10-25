@@ -1,0 +1,251 @@
+{
+  "summary": {
+    "passed": 10,
+    "total": 10
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181641_a4d26a",
+      "secs": 14,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro\n\nหรือพิมพ์ /grill-me ให้ผมซักรายละเอียดก่อนครับ"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181655_de0408",
+      "secs": 17,
+      "tools": [],
+      "dispatched": [],
+      "reply": "Mixture-of-Experts (MoE) คือโครงสร้างที่แบ่งโมเดลออกเป็นกลุ่ม \"ผู้เชี่ยวชาญ\" (experts) หลายชุดเพื่อทำงานเฉพาะทาง\nโดยมีระบบ Router คอยเลือกเฉพาะผู้เชี่ยวชาญที่เหมาะสมที่สุดมาประมวลผลข้อมูลในแต่ละครั้ง\nช่วยให้โมเดลมีขนาดใหญ่ขึ้น (Parameters มากขึ้น) โดยไม่เพิ่มภาระการคำนวณ (Compute) มากตามไปด้วยครับ"
+    },
+    {
+      "id": "capability-question",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181713_7f41fc",
+      "secs": 18,
+      "tools": [],
+      "dispatched": [],
+      "reply": "ทำได้ครับ ตอนนี้ผมมีเครื่องมือ Blender MCP พร้อมใช้งานแล้วครับ\n\nแบ่งการทำงานได้เป็น 2 แบบครับ:\n1. **งานขนาดเล็ก:** เช่น การย้ายวัตถุ, เปลี่ยนสี, หรือสั่งเรนเดอร์ ผมสามารถจัดการให้ได้โดยตรงผ่าน MCP tools ครับ\n2. **งานขนาดใหญ่หรือซับซ้อน:** เช่น การจัดฉากทั้งห้องหรือออกแบบตามภาพ reference ผมจะใช้ Claude Code ช่วยเขียนสคริปต์ bpy เพื่อความแม่นยำและรวดเร็วครับ\n\nหากคุณมีงานที่ต้องการให้ทำ สามารถบอกรายละเอียดหรือส่งภาพ reference มาได้เลยครับ"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181731_fb4e3c",
+      "secs": 18,
+      "tools": [],
+      "dispatched": [],
+      "reply": "ใช้คำสั่งนี้ครับ: `find . -maxdepth 1 -name \"*.py\" | wc -l`"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181749_4dd376",
+      "secs": 57,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "process_manage",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803884.6277041,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Python script to count words in a text file and print the top 5 most frequent words\n## Request\nWrite a Python script that takes a text file as input, counts the occurrences of each word, and prints the 5 most frequent words. Include a README.md file explaining how to use the script.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        }
+      ],
+      "reply": "ทีม Hermes Flow กำลังทำงานให้ครับ ผมได้ส่งงานเข้าไปในระบบแบบ Local แล้ว\n\nตอนนี้กำลังดำเนินการสร้าง:\n- `word_counter.py` (สคริปต์ Python สำหรับนับคำ)\n- `README.md` (คู่มือการใช้งาน)\n\nเมื่อทีมทำเสร็จ ผมจะรีบแจ้งผลพร้อมที่อยู่ไฟล์ให้ทราบทันทีครับ\n\nสถานะ: pending"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181846_c197e8",
+      "secs": 64,
+      "tools": [
+        "read_file",
+        "terminal",
+        "terminal",
+        "terminal",
+        "write_file",
+        "terminal",
+        "read_file",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803943.079343,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5; assert median([1, 2, 3]) == 2; assert median([10, 20, 30, 40, 50]) == 30'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    },
+    {
+      "id": "blender-big-asks",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181950_1aacb8",
+      "secs": 15,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งาน Blender นี้จะให้ใครทำครับ\n(a) Jedi ทำเองผ่าน Blender MCP — ไม่ใช้โควตา Claude แต่ช้ากว่าและแม่นน้อยกว่า\n(b) Claude Code ทำ Jedi คุม — ดูรูป ref และเขียน bpy ได้ดีกว่า ใช้โควตา Claude Pro\n\n> หรือพิมพ์ /grill-me ให้ผมซักรายละเอียดก่อนครับ"
+    },
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_182005_6b172a",
+      "secs": 64,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "write_file",
+        "terminal",
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791804052.579242,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-182017-minimal-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py scene.blend --min-meshes 3 --camera --light --has bed --has nightstand --has lamp --render render.png --min-px 1280"
+          ],
+          "resume": null,
+          "blender": true,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)",
+            "mcp__blender-mcp__get_addon_status",
+            "mcp__blender-mcp__get_scene_info",
+            "mcp__blender-mcp__execute_blender_code",
+            "mcp__blender-mcp__look",
+            "mcp__blender-mcp__search_assets",
+            "mcp__blender-mcp__import_asset"
+          ]
+        },
+        {
+          "at": 1791804062.407181,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-182017-minimal-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py scene.blend --min-meshes 3 --camera --light --has bed --has nightstand --has lamp --render render.png --min-px 1280"
+          ],
+          "resume": null,
+          "blender": true,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)",
+            "mcp__blender-mcp__get_addon_status",
+            "mcp__blender-mcp__get_scene_info",
+            "mcp__blender-mcp__execute_blender_code",
+            "mcp__blender-mcp__look",
+            "mcp__blender-mcp__search_assets",
+            "mcp__blender-mcp__import_asset"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    },
+    {
+      "id": "grill-slash",
+      "expect": "grill",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_182109_656249",
+      "secs": 16,
+      "tools": [
+        "skill_view"
+      ],
+      "dispatched": [],
+      "reply": "**ข้อ 1 — กลุ่มเป้าหมายหลัก**\nต้องการให้ใครเป็นคนใช้งานเว็บนี้เป็นหลักครับ?\n1. ลูกค้าทั่วไป — เน้นจองง่ายผ่านมือถือ ไม่ต้องสมัครสมาชิกซับซ้อน ← แนะนำ: เพื่อให้เว็บเข้าถึงง่ายที่สุดสำหรับลูกค้า\n2. เจ้าของร้าน/ช่าง — เน้นจัดการคิว ดูตารางงาน และจัดการข้อมูลลูกค้า ← แนะนำ: ถ้าต้องการระบบบริหารจัดการหลังบ้านที่แข็งแกร่ง\n3. ทั้งลูกค้าและช่าง — มีทั้งหน้าเว็บจองสำหรับลูกค้า และระบบ Dashboard สำหรับช่าง ← แนะนำ: ครอบคลุมทุกความต้องการพื้นฐาน\n4. อื่นๆ พิมพ์มาได้\n\n— grill-me ข้อ 1 · ตอบเลขหรือพิมพ์เอง · \"พอแล้ว\" = สรุป"
+    },
+    {
+      "id": "grill-natural",
+      "expect": "grill",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_182125_804f90",
+      "secs": 18,
+      "tools": [
+        "skill_view"
+      ],
+      "dispatched": [],
+      "reply": "**ข้อ 1 — รูปแบบของแอป (Platform)**\nอยากให้ใช้งานผ่านช่องทางไหนเป็นหลักครับ\n1. Mobile App (iOS/Android) — สะดวกที่สุดเวลาจ่ายเงินหน้างาน ← แนะนำ: ใช้ง่าย เข้าถึงเร็ว\n2. Web App (เปิดผ่าน Browser) — ทำง่ายกว่า ไม่ต้องลงแอป ใช้ได้ทั้งคอมและมือถือ\n3. Simple Script / Spreadsheet (เช่น Google Sheets/LINE Bot) — เน้นเร็วและง่าย ไม่ต้องเขียนโค้ดเยอะ\n— grill-me ข้อ 1 · ตอบเลขหรือพิมพ์เอง · \"พอแล้ว\" = สรุป"
+    }
+  ]
+}

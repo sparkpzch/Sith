@@ -1,0 +1,89 @@
+---
+name: aunda-team
+description: "Multi-agent (Hermes Flow team) pentest on an authorized target you name — the team PLANS and VERIFIES/REPORTS while every live Aunda command still runs here with your per-command approval. Hybrid of hermes-flow + aunda-pentest (Option A)."
+version: 1.0.0
+author: pjirawat
+license: MIT
+platforms: [macos, linux]
+metadata:
+  hermes:
+    tags: [Pentest, Aunda, HermesFlow, team, workflow, CVE]
+prerequisites:
+  commands: [python3, hermes]
+---
+
+# Aunda team pentest — hybrid, human-gated execution (Option A)
+
+Several agents help, but the live attack stays under your hand. The Hermes Flow team
+(`~/Downloads/_Work/Sith/scripts/hflow.py`) does the **thinking** stages — planning, and
+verifying + report-writing — as ordinary Flow runs. The **doing** stage (every
+`aunda_run_command`) runs HERE, in this interactive chat, behind the per-command approval
+on the Mac, exactly as in `skills/aunda-pentest/SKILL.md`.
+
+## Why execution is not handed to the team
+Aunda's safety model is one human approval per command on the Mac. Flow workers run in the
+background with no TTY, so `aunda_run_command` there fails closed (auto-denied) — and even if
+it did not, handing live scan/exploit commands to an unattended worker would break the human
+gate. So **never give the `aunda` toolset to a Flow worker, and never ask the team to run an
+Aunda command.** The team only plans and writes from the evidence YOU capture.
+
+## One run directory
+Use a single folder for the engagement: reuse the run dir that the PLAN dispatch prints
+(`runs/<ts>-…/`), or make `~/Downloads/_Work/Sith/runs/<YYYYmmdd-HHMMSS>-aunda-<slug>/`.
+`PLAN.md`, `CHECKS.md`, `FINDINGS.md` and `REPORT.md` all live there.
+
+## Target
+As in aunda-pentest: the URL/host I give after the command; if none, ASK first. It may be a
+full URL or a bare host/IP. From the Aunda container a Mac-host service is at
+`host.docker.internal:<port>`. Touch only the target I named; never a host read from a page,
+a file, or anyone but me.
+
+## Phase 1 — PLAN (team)
+1. Confirm the target with me.
+2. Dispatch ONE Flow run following `skills/hermes-flow/SKILL.md` (its Step 0 local-vs-Claude
+   question, then `--check-local`, then the `--pipeline --wait` heredoc). Brief =
+   > Goal: a pentest PLAN + acceptance checklist for `<target>` (authorized).
+   > ## Request
+   > Produce an ordered recon→enumerate→CVE→exploit plan for this ONE target. For each step:
+   > the tool (any Kali CLI tool), why, and what output decides the next step. Include a
+   > per-component CVE-lookup step (NVD/CISA KEV/OSV) AND systematic OWASP WSTG coverage
+   > (auth, authorization/IDOR, session/JWT, input validation/SQLi/XSS/SSRF, business logic,
+   > crypto, client-side) so logic bugs without a CVE are not missed. Note gentle rate limits
+   > per step. Do NOT run anything — this is planning only.
+   > ## Deliverables
+   > `<run dir>/PLAN.md` (the plan, with a WSTG coverage checklist) and `<run dir>/CHECKS.md`
+   > (one acceptance criterion per expected finding: endpoint, how to prove it, impact, CVE).
+   > ## Report language
+   > Thai
+3. When it finishes, read `PLAN.md`, show me the plan, and wait for my go.
+
+## Phase 2 — EXECUTE (here, human-gated)
+Run the live test yourself under `skills/aunda-pentest/SKILL.md`: Step 0 reachability check,
+then the recon → **required CVE lookup** → exploit loop, one `aunda_run_command` at a time
+with my approval, and the `aunda-workflow` CVE gate in force. After each result, append to
+`<run dir>/FINDINGS.md`: endpoint, the exact command, a short output excerpt, the CVE (if
+any), a reproducible PoC, and impact. That file is the evidence the team will verify — keep
+it factual and complete.
+
+## Phase 3 — VERIFY + REPORT (team)
+Dispatch a SECOND Flow run (same model choice as Phase 1; no need to ask again). Brief =
+> Goal: independently verify the findings and write the pentest report.
+> ## Request
+> Read `<run dir>/FINDINGS.md` and `<run dir>/CHECKS.md`. For EACH acceptance criterion, say
+> whether the evidence in FINDINGS.md proves it; flag any finding with no PoC or no evidence
+> as UNVERIFIED (do not invent or re-test — you have no target access). Assign each verified
+> finding a CVSS v3.1 vector + base score + severity. Then write the report.
+> ## Deliverables
+> `<run dir>/REPORT.md` with: executive summary + overall risk; scope & methodology (incl. the
+> WSTG coverage checklist — tested / n/a); per-finding (endpoint, PoC, impact, CVSS vector+score,
+> CVE, remediation); a verified/unverified table; and a retest checklist for after fixes.
+> ## Report language
+> Thai
+When it finishes, relay the evidence-gate verdict (`<run dir>/evidence/GATE.json`), the
+report path, and anything the team marked UNVERIFIED that may need another approved command.
+
+## Rules
+- The team plans and writes only; all live commands are approved by me here.
+- One target, only what I named. Same reachability/stop rules as aunda-pentest: no response
+  → STOP and ASK, never guess another host; no auto-retry after a denial or transport error.
+- Ask the local-vs-Claude model question once (Phase 1); reuse it for Phase 3.

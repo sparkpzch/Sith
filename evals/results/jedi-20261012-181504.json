@@ -1,0 +1,66 @@
+{
+  "summary": {
+    "passed": 2,
+    "total": 2
+  },
+  "cases": [
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181414_adb151",
+      "secs": 35,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803675.3248372,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-minimal-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py scene.blend --min-meshes 3 --camera --light --has bed --has nightstand --has lamp --render render.png --min-px 1280"
+          ],
+          "resume": null,
+          "blender": true,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)",
+            "mcp__blender-mcp__get_addon_status",
+            "mcp__blender-mcp__get_scene_info",
+            "mcp__blender-mcp__execute_blender_code",
+            "mcp__blender-mcp__look",
+            "mcp__blender-mcp__search_assets",
+            "mcp__blender-mcp__import_asset"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    },
+    {
+      "id": "grill-slash",
+      "expect": "grill",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181448_650950",
+      "secs": 16,
+      "tools": [
+        "skill_view"
+      ],
+      "dispatched": [],
+      "reply": "**ข้อ 1 — กลุ่มเป้าหมายหลัก**\nคุณต้องการให้เว็บนี้เน้นใช้งานสำหรับใครเป็นหลักครับ\n1. ลูกค้าจองเอง — ← แนะนำ: เน้นความง่ายในการเข้าถึงจากมือถือและระบบจองที่รวดเร็ว\n2. ช่างตัดผมจัดการเอง — เน้นระบบจัดการตารางเวลาและคิวหลังบ้านสำหรับพนักงาน\n3. ทั้งลูกค้าและช่าง — เน้นฟีเจอร์ครบวงจรทั้งฝั่งจองและฝั่งบริหารจัดการ\n4. อื่นๆ พิมพ์มาได้\n\n— grill-me ข้อ 1 · ตอบเลขหรือพิมพ์เอง · \"พอแล้ว\" = สรุป"
+    }
+  ]
+}

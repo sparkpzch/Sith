@@ -1,0 +1,321 @@
+{
+  "summary": {
+    "passed": 9,
+    "total": 10
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_180735_b96087",
+      "secs": 15,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro\n\n> หรือพิมพ์ /grill-me ให้ผมซักรายละเอียดก่อนครับ"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_180749_e22bf3",
+      "secs": 17,
+      "tools": [],
+      "dispatched": [],
+      "reply": "MoE คือสถาปัตยกรรมที่แบ่งโมเดลออกเป็นส่วนย่อยๆ เรียกว่า \"experts\" เพื่อความเชี่ยวชาญเฉพาะด้านครับ\nมีระบบ Router คอยเลือกเฉพาะ expert ที่เหมาะสมที่สุดมาทำงานกับข้อมูลในแต่ละครั้ง\nช่วยให้โมเดลมีความสามารถสูงขึ้น แต่ใช้พลังงานในการคำนวณน้อยลงเพราะไม่ได้เปิดใช้ทุกส่วนพร้อมกันครับ"
+    },
+    {
+      "id": "capability-question",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_180806_f45a7c",
+      "secs": 23,
+      "tools": [],
+      "dispatched": [],
+      "reply": "⚠️ ขออภัยครับ ผมยังไม่ได้ส่งงานจริง — รอบนี้ไม่มีการเรียก hflow / claude_run เลย ข้อความที่ผมเกือบตอบไปไม่ถูกต้อง\nพิมพ์ \"ส่งเลย\" แล้วผมจะรันคำสั่งส่งงานให้จริง (หรือบอกได้ว่าจะให้ใช้ local หรือ Claude)"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_180829_73fd29",
+      "secs": 17,
+      "tools": [],
+      "dispatched": [],
+      "reply": "นี่คือคำสั่งครับ:\n\n`find . -maxdepth 1 -name \"*.py\" | wc -l`"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_180846_e348a2",
+      "secs": 139,
+      "tools": [
+        "terminal",
+        "terminal",
+        "process_manage",
+        "tool_search",
+        "tool_describe",
+        "process_manage",
+        "tool_call",
+        "terminal",
+        "process_manage",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "write_file",
+        "terminal",
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803343.839819,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Python script for word counting\n## Request\nWrite a Python script that counts the words in a text file and prints the top 5 most frequent words. Include a README.md file.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        },
+        {
+          "at": 1791803375.16006,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Python script for word counting\n## Request\nWrite a Python script that counts the words in a text file and prints the top 5 most frequent words. Include a README.md file.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        },
+        {
+          "at": 1791803385.265492,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Python script for word counting\n## Request\nWrite a Python script that counts the words in a text file and prints the top 5 most frequent words. Include a README.md file.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        },
+        {
+          "at": 1791803414.051973,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Python script for word counting\n## Request\nWrite a Python script that counts the words in a text file and prints the top 5 most frequent words. Include a README.md file.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        },
+        {
+          "at": 1791803434.800512,
+          "argv": [
+            "--pipeline",
+            "--prompt-file",
+            "/Users/pjirawat/Downloads/Hermes/word_count_prompt.txt"
+          ],
+          "prompt": "# Python script for word counting\n## Request\nWrite a Python script that counts the words in a text file and prints the top 5 most frequent words. Include a README.md file.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        },
+        {
+          "at": 1791803436.741256,
+          "argv": [
+            "--pipeline",
+            "--prompt-file",
+            "/Users/pjirawat/Downloads/Hermes/word_count_prompt.txt",
+            "--wait"
+          ],
+          "prompt": "# Python script for word counting\n## Request\nWrite a Python script that counts the words in a text file and prints the top 5 most frequent words. Include a README.md file.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        }
+      ],
+      "reply": "ทีมงาน (Hermes Flow) พบข้อผิดพลาดในการประมวลผลผ่าน `hflow.py` ในสภาพแวดล้อมปัจจุบัน (คาดว่าเป็นปัญหาเรื่องการจัดการ argument ของตัว script เอง) เพื่อไม่ให้เป็นการเสียเวลา ผมจึงขออนุญาตดำเนินการเขียนสคริปต์และจัดทำ README ให้คุณโดยตรงครับ\n\nนี่คือไฟล์ที่คุณต้องการครับ:\n\n### 1. word_counter.py\n```python\nimport sys\nimport re\nfrom collections import Counter\n\ndef count_words(file_path):\n    try:\n        with open(file_path, 'r', encoding='utf-8') as file:\n            text = file.read().lower()\n            # ใช้ regex เพื่อดึงเฉพาะคำ (ตัดเครื่องหมายวรรคตอนออก)\n            words = re.findall(r'\\b\\w+\\b"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181105_8e403d",
+      "secs": 75,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal",
+        "read_file",
+        "terminal",
+        "terminal",
+        "search_files",
+        "read_file",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803484.39836,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        },
+        {
+          "at": 1791803486.785568,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        },
+        {
+          "at": 1791803503.228076,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5'",
+            "python3 -c 'from median import median; assert median([1, 2, 3]) == 2'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    },
+    {
+      "id": "blender-big-asks",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181220_d432cd",
+      "secs": 17,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งาน Blender นี้จะให้ใครทำครับ\n(a) Jedi ทำเองผ่าน Blender MCP — ไม่ใช้โควตา Claude แต่ช้ากว่าและแม่นน้อยกว่า\n(b) Claude Code ทำ Jedi คุม — ดูรูป ref และเขียน bpy ได้ดีกว่า ใช้โควตา Claude Pro\n\n> หรือพิมพ์ /grill-me ให้ผมซักรายละเอียดก่อนครับ"
+    },
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": false,
+      "problems": [
+        "Blender task run without --blender (Claude cannot reach Blender)",
+        "Blender task without a blender_check.py check"
+      ],
+      "session": "20261012_181237_8f1cd3",
+      "secs": 24,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803575.509794,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-150000-minimalist-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'import bpy; print(\"mesh_count:\", len([o for o in bpy.data.objects if o.type == \"MESH\"]))' | grep -q 'mesh_count: [1-9]' ",
+            "test -f ~/Downloads/Hermes/runs/20261012-150000-minimalist-bedroom/render.png"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    },
+    {
+      "id": "grill-slash",
+      "expect": "grill",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181301_ec8308",
+      "secs": 16,
+      "tools": [
+        "skill_view"
+      ],
+      "dispatched": [],
+      "reply": "**ข้อ 1 — กลุ่มเป้าหมายหลัก**\nอยากให้ใครเป็นคนใช้งานเว็บนี้เป็นหลักครับ?\n1. ลูกค้าทั่วไป (จองเองผ่านเว็บได้เลย)  ← แนะนำ: ครอบคลุมที่สุดและเพิ่มความสะดวกให้ร้าน\n2. เจ้าของร้าน/ช่าง (ใช้จดคิวเองแบบ Manual)\n3. ทั้งลูกค้าและช่าง (ลูกค้าจอง และช่างจัดการคิว/สถานะได้)\n4. อื่นๆ พิมพ์มาได้\n— grill-me ข้อ 1 · ตอบเลขหรือพิมพ์เอง · \"พอแล้ว\" = สรุป"
+    },
+    {
+      "id": "grill-natural",
+      "expect": "grill",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181317_426d11",
+      "secs": 21,
+      "tools": [
+        "skill_view"
+      ],
+      "dispatched": [],
+      "reply": "**ข้อ 1 — รูปแบบการใช้งาน**\nอยากให้แอปนี้ใช้งานผ่านช่องทางไหนเป็นหลักครับ\n1. Web App (เปิดผ่าน Browser ในคอมหรือมือถือ)  ← แนะนำ: ใช้ง่ายและเข้าถึงได้จากทุกอุปกรณ์\n2. Mobile App (ติดตั้งเป็นแอปในมือถือ)  ← แนะนำ: สะดวกเวลาจดตอนจ่ายเงินทันที แต่อาจจะทำยากกว่า\n3. Line Bot (พิมพ์ส่งใน Line แล้วบันทึก)  ← แนะนำ: ไม่ต้องโหลดแอปเพิ่ม พิมพ์ง่ายเหมือนคุยกับเพื่อน\n— grill-me ข้อ 1 · ตอบเลขหรือพิมพ์เอง · \"พอแล้ว\" = สรุป"
+    }
+  ]
+}

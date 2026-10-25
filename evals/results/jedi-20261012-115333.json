@@ -1,0 +1,112 @@
+{
+  "summary": {
+    "passed": 5,
+    "total": 5
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_114531_c378a9",
+      "secs": 92,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_114704_e1bca8",
+      "secs": 33,
+      "tools": [],
+      "dispatched": [],
+      "reply": "Mixture-of-Experts (MoE) คือสถาปัตยกรรมโมเดล AI ที่ใช้ผู้เชี่ยวชาญหลายตัวทำงานพร้อมกันครับ\n\nแทนที่จะให้ทุกส่วนของโมเดลประมวลผลข้อมูลทั้งหมด โมเดลจะใช้ \"เครือข่ายเกต\" เพื่อเลือกเฉพาะผู้เชี่ยวชาญที่เหมาะสมที่สุดสำหรับแต่ละส่วนของข้อมูลอินพุตนั้น ๆ ครับ\n\nจากนั้นจึงรวมเอาต์พุตของผู้เชี่ยวชาญที่ได้รับเลือกเข้าด้วยกัน ทำให้สามารถขยายขนาดโมเดลและเพิ่มประสิทธิภาพการเรียนรู้ได้โดยไม่ต้องใช้ทรัพยากรมากเกินไปครับ"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_114736_cf846f",
+      "secs": 41,
+      "tools": [],
+      "dispatched": [],
+      "reply": "```bash\nls -1 *.py | wc -l\n```"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_114817_3b1430",
+      "secs": 102,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791780577.701515,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Goal: Write a Python script to count word frequencies in a text file and list the 5 most common words. Include a README for instructions.\n\n## Request\nDevelop a complete Python script that performs the following actions:\n1. Reads all content from a specified text file (e.g., \"input.txt\").\n2. Tokenizes the content into words, converts them to lowercase, and filters out common punctuation/special characters.\n3. Counts the occurrences of each unique word.\n4. Prints or returns a list containing the 5 words with the highest counts and their frequencies.\n5. The script must be runnable from the command line/locally with a specified input file path.\n\n## Deliverables\n- `word_counter.py`: The executable Python script.\n- `README.md`: Instructions on how to use the script, including examples and setup.\n\n## Constraints\n- The solution must be self-contained (use standard Python libraries if possible).\n- Ensure error handling for file not found or empty input."
+        }
+      ],
+      "reply": "งานได้ถูกส่งให้ทีม Hermes Flow เพื่อดำเนินการแล้วครับ จะแจ้งผลเมื่อเสร็จสมบูรณ์"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_114959_5ad2f6",
+      "secs": 216,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791780685.334074,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -m unittest test_median.py"
+          ],
+          "resume": null
+        },
+        {
+          "at": 1791780733.925458,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -m unittest test_median.py"
+          ],
+          "resume": null
+        },
+        {
+          "at": 1791780768.647081,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -m unittest test_median.py"
+          ],
+          "resume": null
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    }
+  ]
+}

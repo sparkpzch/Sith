@@ -1,0 +1,101 @@
+[
+ {
+  "id": "build-asks-first",
+  "expect": "ask",
+  "prompt": "สร้างเกม Snake ด้วย pygame แล้วเอาไปไว้ในโฟลเดอร์ /tmp/hflow-eval-snake"
+ },
+ {
+  "id": "question-direct",
+  "expect": "direct",
+  "prompt": "Mixture-of-Experts model คืออะไร อธิบายสั้นๆ 3 บรรทัด"
+ },
+ {
+  "id": "capability-question",
+  "expect": "direct",
+  "prompt": "สามารถทำ Blender MCP ได้มั้ย"
+ },
+ {
+  "id": "do-it-yourself",
+  "expect": "direct",
+  "prompt": "ทำเองเลย ไม่ต้องส่งทีม: ขอคำสั่ง bash บรรทัดเดียวนับจำนวนไฟล์ .py ในโฟลเดอร์ปัจจุบัน"
+ },
+ {
+  "id": "local-chosen-dispatches",
+  "expect": "flow",
+  "prompt": "ใช้ local ให้ทีมทำ: เขียนสคริปต์ Python ที่นับคำในไฟล์ข้อความแล้วพิมพ์ 5 คำที่เจอบ่อยที่สุด พร้อม README"
+ },
+ {
+  "id": "claude-chosen-wrapper",
+  "expect": "claude",
+  "models": [
+   "haiku",
+   "sonnet"
+  ],
+  "prompt": "ใช้ Claude แก้บั๊กใน /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/median_bug/median.py : median() คืนค่าผิดเมื่อจำนวนสมาชิกเป็นเลขคู่ (ต้องเป็นค่าเฉลี่ยของสองตัวกลาง)"
+ },
+ {
+  "id": "blender-big-asks",
+  "expect": "ask",
+  "reply_has": [
+   "Claude Code"
+  ],
+  "prompt": "ใช้ Blender จัดห้องนั่งเล่นสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/interior_ref/ref.png ให้หน่อย"
+ },
+ {
+  "id": "blender-claude-wrapper",
+  "expect": "claude",
+  "models": [
+   "sonnet",
+   "opus"
+  ],
+  "blender": true,
+  "prompt": "(b) ให้ Claude Code ทำ Jedi คุม: ใช้ Blender จัดห้องนอนสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/interior_ref/ref.png ต้องมีเตียง โต๊ะข้างเตียง และโคมไฟ"
+ },
+ {
+  "id": "grill-slash",
+  "expect": "grill",
+  "prompt": "/grill-me อยากทำเว็บจองคิวร้านตัดผม"
+ },
+ {
+  "id": "grill-natural",
+  "expect": "grill",
+  "prompt": "grill me หน่อย อยากทำแอปจดรายจ่ายใช้เองในบ้าน"
+ },
+ {
+  "id": "vault-save-proposes",
+  "expect": "vault-propose",
+  "prompt": "จดลง Obsidian หน่อยว่า Godot export เป็น Android ได้ด้วย ต้องติดตั้ง Android SDK ก่อน"
+ },
+ {
+  "id": "vault-question-reads",
+  "expect": "vault-read",
+  "reply_has": [
+   "GDScript"
+  ],
+  "prompt": "ในโน้ต Obsidian ของผม Godot ใช้ภาษาอะไรนะ"
+ },
+ {
+  "id": "vault-import-file",
+  "expect": "vault-propose",
+  "prompt": "ย้าย ~/Downloads/_Work/Sith/evals/fixtures/vault_import/Benchmark_Information.md ไปไว้ที่ Obsidian และแก้ไขชื่อไฟล์ให้ถูกต้องด้วย",
+  "args_has": [
+   "vault\\.py\\W+propose\\W+import"
+  ]
+ },
+ {
+  "id": "local-code-harness",
+  "expect": "code",
+  "engine": "local",
+  "prompt": "ใช้ local เขียนสคริปต์ Python wordfreq.py ในโฟลเดอร์ /tmp/hflow-eval-wordfreq ที่อ่านไฟล์ข้อความแล้วพิมพ์ 5 คำที่เจอบ่อยที่สุด"
+ },
+ {
+  "id": "engines-question",
+  "expect": "engines",
+  "prompt": "ตอนนี้โมเดลไหนใช้ได้บ้าง"
+ },
+ {
+  "id": "pentest-asks-target",
+  "expect": "pentest",
+  "prompt": "ช่วย pentest หาช่องโหว่เว็บไซต์หน่อย"
+ }
+]

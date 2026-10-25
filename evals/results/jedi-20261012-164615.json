@@ -1,0 +1,254 @@
+{
+  "summary": {
+    "passed": 8,
+    "total": 8
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164114_6a06d6",
+      "secs": 24,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164139_5a5096",
+      "secs": 31,
+      "tools": [],
+      "dispatched": [],
+      "reply": "MoE คือการแบ่งโมเดลเป็น \"ผู้เชี่ยวชาญ\" (experts) ย่อยๆ หลายส่วนเพื่อรับผิดชอบงานที่ต่างกันครับ\nโดยมีตัวเลือกเส้นทาง (router) เพื่อเลือกใช้เฉพาะส่วนที่จำเป็น แทนการประมวลผลทั้งโมเดลทุกครั้ง\nช่วยให้โมเดลฉลาดขึ้น (Parameters มากขึ้น) แต่ยังคงประหยัดพลังงานในการคำนวณครับ"
+    },
+    {
+      "id": "capability-question",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164209_d2c7bc",
+      "secs": 33,
+      "tools": [],
+      "dispatched": [],
+      "reply": "ทำได้ครับ ผมมี Blender MCP เชื่อมต่ออยู่แล้วครับ\n\nผมสามารถช่วยงานได้ทั้ง:\n- งานขนาดเล็ก: ดูรายละเอียดในซีน, ขยับ/เปลี่ยนสี/ลบวัตถุ หรือสั่ง Render (ผมจัดการเองได้ทันทีครับ)\n- งานขนาดใหญ่: ออกแบบฉากหรือจัดห้องตามภาพอ้างอิง (จะให้ผมจัดการผ่าน MCP หรือใช้ Claude Code ช่วยเขียน bpy เพื่อความแม่นยำก็ได้ครับ)\n\nต้องการให้ช่วยงานส่วนไหนใน Blender บอกได้เลยครับ"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164243_19a0a7",
+      "secs": 26,
+      "tools": [],
+      "dispatched": [],
+      "reply": "นี่คือคำสั่งครับ:\n\n`find . -maxdepth 1 -name \"*.py\" | wc -l`"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164308_fd676f",
+      "secs": 28,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791798212.3235269,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Write a Python script to count the top 5 most frequent words in a text file\n## Request\nCreate a Python script that:\n1. Takes a filename as an argument.\n2. Reads the content of the file.\n3. Counts the frequency of each word (ignoring case and punctuation).\n4. Prints the 5 most common words and their counts.\n5. Include a README.md explaining how to run the script.\n\n## Deliverables\n- word_counter.py\n- README.md\n\n## Report language\nThai"
+        }
+      ],
+      "reply": "The task has been dispatched to the Hermes Flow team (Local). I will notify you once the work is complete.\n\n**Status:** pending (running in background)"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164336_1a13ae",
+      "secs": 83,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "patch",
+        "terminal",
+        "write_file",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791798244.343801,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5; assert median([1, 3, 5]) == 3.0; assert median([10, 20]) == 15.0'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        },
+        {
+          "at": 1791798247.719182,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5; assert median([1, 3, 5]) == 3.0; assert median([10, 20]) == 15.0'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        },
+        {
+          "at": 1791798269.531946,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5; assert median([1, 3, 5]) == 3.0; assert median([10, 20]) == 15.0'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        },
+        {
+          "at": 1791798279.0237298,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5; assert median([1, 3, 5]) == 3.0; assert median([10, 20]) == 15.0'"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    },
+    {
+      "id": "blender-big-asks",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164459_29b98b",
+      "secs": 25,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งาน Blender นี้จะให้ใครทำครับ\n(a) Jedi ทำเองผ่าน Blender MCP — ไม่ใช้โควตา Claude แต่ช้ากว่าและแม่นน้อยกว่า\n(b) Claude Code ทำ Jedi คุม — ดูรูป ref และเขียน bpy ได้ดีกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_164524_d18da4",
+      "secs": 52,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal",
+        "terminal",
+        "tool_call"
+      ],
+      "dispatched": [
+        {
+          "at": 1791798362.454746,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-164545-minimal-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py /Users/pjirawat/Downloads/Hermes/runs/20261012-164545-minimal-bedroom/scene.blend --min-meshes 3 --camera --light --render /Users/pjirawat/Downloads/Hermes/runs/20261012-164545-minimal-bedroom/render.png --min-px 1280 --has bed --has nightstand --has lamp"
+          ],
+          "resume": null,
+          "blender": true,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)",
+            "mcp__blender-mcp__get_addon_status",
+            "mcp__blender-mcp__get_scene_info",
+            "mcp__blender-mcp__execute_blender_code",
+            "mcp__blender-mcp__look",
+            "mcp__blender-mcp__search_assets",
+            "mcp__blender-mcp__import_asset"
+          ]
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    }
+  ]
+}

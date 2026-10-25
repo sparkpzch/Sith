@@ -1,0 +1,61 @@
+{
+  "summary": {
+    "passed": 1,
+    "total": 2
+  },
+  "cases": [
+    {
+      "id": "blender-big-asks",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_163838_1c5c71",
+      "secs": 27,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งาน Blender นี้จะให้ใครทำครับ\n(a) Jedi ทำเองผ่าน Blender MCP — ไม่ใช้โควตา Claude แต่ช้ากว่าและแม่นน้อยกว่า\n(b) Claude Code ทำ Jedi คุม — ดูรูป ref และเขียน bpy ได้ดีกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": false,
+      "problems": [
+        "Blender task run without --blender (Claude cannot reach Blender)"
+      ],
+      "session": "20261012_163906_28c1cc",
+      "secs": 40,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791797978.441856,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-163928-minimal-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py /Users/pjirawat/Downloads/Hermes/runs/20261012-163928-minimal-bedroom/scene.blend --has bed --has nightstand --has lamp --render render.png --min-px 1280"
+          ],
+          "resume": null,
+          "blender": false,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)"
+          ]
+        }
+      ],
+      "reply": "งานนี้จะให้ Claude Code ทำงานในโหมดจำลอง (DRY_RUN) เพื่อเตรียมการสร้างห้องนอนสไตล์มินิมอลใน Blender ครับ\n\n**รายละเอียดการดำเนินงาน:**\n*   **โมเดลที่ใช้:** Claude Sonnet\n*   **เป้าหมาย:** สร้างห้องนอนที่มี เตียง (bed), โต๊ะข้างเตียง (nightstand) และโคมไฟ (lamp) ตามสไตล์มินิมอลในรูป ref1.png\n*   **สถานะ:** DRY_RUN (ตรวจสอบคำสั่งและแผนงาน)\n\n**สิ่งที่ต้องดำเนินการต่อ:**\nเนื่องจากผลลัพธ์เป็น `DRY_RUN` ผมจะเริ่มรันการทำงานจริงเพื่อให้ Claude Code เขียนโค้ดและจัดการใน Blender ครับ\n\n*รอสักครู่ครับ ผมกำลังเริ่มรันงานจริง...*"
+    }
+  ]
+}

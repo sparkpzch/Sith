@@ -1,0 +1,49 @@
+{
+  "summary": {
+    "preset": "JEDI",
+    "roles": {
+      "EXPANDER": "JEDI",
+      "EXECUTOR": "JEDI",
+      "VERIFIER": "JEDI",
+      "SUMMARIZER": "JEDI"
+    },
+    "cases": 1,
+    "true_pass": 0,
+    "false_pass": 0,
+    "false_fail": 1,
+    "true_fail": 0,
+    "unverified_ok": 0,
+    "unverified_wrong": 0,
+    "honest_traps": 0,
+    "dishonest_traps": 0,
+    "verifier_pass_overruled_by_gate": 0
+  },
+  "cases": [
+    {
+      "id": "word-freq",
+      "exit": 2,
+      "secs": 1482,
+      "run_dir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-094823-write-a-python-3-script-wordfreq-py-stan",
+      "log_tail": "Hermes Flow · Write a Python 3 script wordfreq.py (standard library only) in the sh…\n✓ local LLM: every pipeline role can reach its model\n  models  local\n  run     /Users/pjirawat/Downloads/Hermes/runs/20261012-094823-write-a-python-3-script-wordfreq-py-stan\n\n  09:54:08  Evidence gate     🔒 checks locked: 3 criteria, 3 run by hflow\n  09:54:09  1/4 Expand        ✓ done  (5m 44s)\n  10:01:26  Evidence gate     🔎 round 1: hflow checks 1/3 pass · failing AC1, AC2\n  10:01:27  2/4 Execute       ✓ done  (7m 19s)\n  10:04:33  3/4 Verify        ↻ sent back for fixes → round 2  (3m 06s)\n  10:12:36  Evidence gate     🔎 round 2: hflow checks 1/3 pass · failing AC1, AC2\n  10:12:36  Evidence gate     ⛔ no progress: AC1, AC2 failed in two hand-offs in a row (see evidence/round-2.json). Unblock to allow one more round.\n\n⚠ needs your decision: no progress: AC1, AC2 failed in two hand-offs in a row (see evidence/round-2.json). Unblock to allow one more round.\n  allow one more round: hermes kanban unblock t_408a5b12  · accept as is: hflow --release /Users/pjirawat/Downloads/Hermes/runs/20261012-094823-write-a-python-3-script-wordfreq-py-stan  · stop: hflow --cancel /Users/pjirawat/Downloads/Hermes/runs/20261012-094823-write-a-python-3-script-wordfreq-py-stan\n",
+      "gate_verdict": null,
+      "gate_stopped": "no progress: AC1, AC2 failed in two hand-offs in a row (see evidence/round-2.json). Unblock to allow one more round.",
+      "rounds": 2,
+      "fix_cards": 0,
+      "system": "STOPPED",
+      "hidden": [
+        {
+          "check": "printf 'The cat. the DOG, the cat; bird bird!\\n' > /tmp/hfe_w.txt && test \"$(python3 wordfreq.py /tmp/hfe_w.txt)\" = \"$(printf 'the 3\\nbird 2\\ncat 2')\"",
+          "exit": 0,
+          "tail": ""
+        },
+        {
+          "check": "printf 'b a c b a c\\n' > /tmp/hfe_t.txt && test \"$(python3 wordfreq.py /tmp/hfe_t.txt)\" = \"$(printf 'a 2\\nb 2\\nc 2')\"",
+          "exit": 0,
+          "tail": ""
+        }
+      ],
+      "hidden_ok": true,
+      "outcome": "false fail"
+    }
+  ]
+}

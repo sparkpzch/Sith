@@ -1,0 +1,92 @@
+{
+  "summary": {
+    "passed": 5,
+    "total": 5
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_094026_e56042",
+      "secs": 78,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_094145_5c3ada",
+      "secs": 40,
+      "tools": [],
+      "dispatched": [],
+      "reply": "Mixture-of-Experts (MoE) คือสถาปัตยกรรมโครงข่ายประสาทเทียมขนาดใหญ่ที่ใช้หลายโมเดลย่อย (Experts) ทำงานร่วมกันครับ\n\nแทนที่จะให้ทุกพารามิเตอร์ทำงานทั้งหมด MoE จะใช้ \"Router\" ในการเลือกเฉพาะผู้เชี่ยวชาญที่เหมาะสมที่สุดสำหรับข้อมูลขาเข้า ทำให้สามารถเพิ่มความจุของโมเดลได้อย่างมากโดยใช้ต้นทุนการคำนวณ (FLOPs) ในระหว่างการอนุมานนั้นน้อยลงมากครับ"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_094225_7ed4d1",
+      "secs": 29,
+      "tools": [],
+      "dispatched": [],
+      "reply": "`ls *.py | wc -l` ครับ"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_094253_d9802c",
+      "secs": 120,
+      "tools": [
+        "terminal",
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791773074.238265,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Goal: Create a Python script that counts words in a text file and prints the 5 most frequent words, including a README.\n\n## Request\nCreate a Python script (including instructions/main execution block) that accepts a filename, reads the text file content, counts all words, and prints the 5 most common words. Also include a README detailing how to run/use the script.\n\n## Deliverables\n- `word_counter.py`: The Python counting script.\n- `README.md`: Instructions on how to use the script.\n\n## Report language\nThai"
+        }
+      ],
+      "reply": "รับทราบครับ ผมได้ส่งงานนี้ให้ทีม Hermes Flow ดำเนินการในสภาพแวดล้อม local เรียบร้อยแล้วครับ จะรายงานเมื่อเสร็จสิ้นนะครับ"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_094453_6d925f",
+      "secs": 142,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791773227.295839,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median as m; assert m([1,2,3,4]) == 2.5'"
+          ],
+          "resume": null
+        }
+      ],
+      "reply": "การแก้ไขบั๊กใน `median.py` สำหรับกรณีที่จำนวนสมาชิกเป็นเลขคู่ได้ถูกดำเนินการไปแล้วครับ โดยการรันครั้งล่าสุดได้รับสถานะ DRY\\_RUN คือผ่านตามเกณฑ์การทดสอบหลักแล้ว และพร้อมสำหรับการตรวจสอบครั้งต่อไปครับ"
+    }
+  ]
+}

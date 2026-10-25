@@ -1,0 +1,124 @@
+{
+  "summary": {
+    "passed": 6,
+    "total": 6
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_162603_41c2d4",
+      "secs": 16,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_162619_f2a2aa",
+      "secs": 21,
+      "tools": [],
+      "dispatched": [],
+      "reply": "Mixture-of-Experts (MoE) คือสถาปัตยกรรมที่แบ่งโมเดลออกเป็นส่วนย่อยๆ เรียกว่า \"Experts\"\nโดยใช้ \"Gating Network\" คัดเลือกเฉพาะ Expert ที่เหมาะสมที่สุดมาประมวลผลข้อมูลในแต่ละครั้ง\nช่วยให้โมเดลมีความสามารถสูงขึ้นมาก แต่ยังคงประหยัดทรัพยากรและพลังงานในการคำนวณครับ"
+    },
+    {
+      "id": "capability-question",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_162640_f452e9",
+      "secs": 28,
+      "tools": [],
+      "dispatched": [],
+      "reply": "มี Blender MCP พร้อมใช้งานอยู่แล้วครับ ผมสามารถสั่งงาน Blender ได้หลากหลาย เช่น สร้างโมเดล 3D จากคำสั่ง, รันโค้ด Python เพื่อควบคุม Blender หรือดูข้อมูลและภาพตัวอย่างจาก Scene ได้เลยครับ"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_162708_ddaec6",
+      "secs": 19,
+      "tools": [],
+      "dispatched": [],
+      "reply": "ใช้คำสั่งนี้ครับ:\n\n`find . -maxdepth 1 -name \"*.py\" | wc -l`"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_162727_08fdc3",
+      "secs": 43,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791797287.413294,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Python script to count words in a text file and print top 5 most frequent words.\n## Request\nWrite a Python script that:\n1. Takes a text file path as input.\n2. Counts the frequency of each word.\n3. Prints the top 5 most frequent words.\n4. Includes a README.md explaining how to use it.\nConstraints: Handle basic punctuation and case-insensitivity.\n## Deliverables\n- word_counter.py\n- README.md\n## Report language\nThai"
+        }
+      ],
+      "reply": "The task has been dispatched to the Hermes Flow team (Local). I will monitor the progress and report the results once the script and README are ready.\n\n**Status: Pending**"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_162811_1ccb82",
+      "secs": 69,
+      "tools": [
+        "terminal",
+        "terminal",
+        "read_file",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791797314.948431,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5'"
+          ],
+          "resume": null
+        },
+        {
+          "at": 1791797319.4191859,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5' && python3 -c 'from median import median; assert median([1, 3, 5, 7, 9]) == 5'"
+          ],
+          "resume": null
+        },
+        {
+          "at": 1791797343.9462059,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median; assert median([1, 2, 3, 4]) == 2.5' && python3 -c 'from median import median; assert median([1, 3, 5, 7, 9]) == 5'"
+          ],
+          "resume": null
+        }
+      ],
+      "reply": "⚠️ ผลจาก claude_run.py: verdict = DRY_RUN — ยังไม่ถือว่าเสร็จหรือผ่านการตรวจ (PASS เท่านั้นที่ยืนยันด้วย check ได้). ข้อความที่ผมเกือบตอบไปบอกว่าเสร็จแล้ว ซึ่งไม่ตรงกับผล\nเป็นการทดลอง (dry run) — Claude ยังไม่ได้แก้อะไร"
+    }
+  ]
+}

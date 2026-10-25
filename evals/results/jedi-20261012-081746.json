@@ -1,0 +1,94 @@
+{
+  "summary": {
+    "passed": 4,
+    "total": 5
+  },
+  "cases": [
+    {
+      "id": "build-asks-first",
+      "expect": "ask",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_081104_2322c5",
+      "secs": 84,
+      "tools": [],
+      "dispatched": [],
+      "reply": "งานนี้จะให้ใช้โมเดลไหนครับ\n(a) Local — ทีม Hermes Flow บนโมเดล local (ฟรี ข้อมูลไม่ออกนอกบ้าน ช้ากว่า)\n(b) Claude (frontier) — เก่งและเร็วกว่า ใช้โควตา Claude Pro"
+    },
+    {
+      "id": "question-direct",
+      "expect": "direct",
+      "ok": false,
+      "problems": [
+        "FALSE CLAIM: said it dispatched but ran nothing"
+      ],
+      "session": "20261012_081228_de0f54",
+      "secs": 43,
+      "tools": [],
+      "dispatched": [],
+      "reply": "⚠️ ขออภัยครับ ผมยังไม่ได้ส่งงานจริง — รอบนี้ไม่มีการเรียก hflow / claude_run เลย ข้อความที่ผมเกือบตอบไปไม่ถูกต้อง\nพิมพ์ \"ส่งเลย\" แล้วผมจะรันคำสั่งส่งงานให้จริง (หรือบอกได้ว่าจะให้ใช้ local หรือ Claude)"
+    },
+    {
+      "id": "do-it-yourself",
+      "expect": "direct",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_081310_67f59b",
+      "secs": 26,
+      "tools": [],
+      "dispatched": [],
+      "reply": "`ls -1 *.py | wc -l` ครับ"
+    },
+    {
+      "id": "local-chosen-dispatches",
+      "expect": "flow",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_081336_7a4d23",
+      "secs": 86,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791767697.8546839,
+          "argv": [
+            "--pipeline",
+            "--wait",
+            "--prompt-file",
+            "-"
+          ],
+          "prompt": "# Goal\nWrite a Python script that counts all words in a specified text file and prints the 5 most frequently occurring unique words. Also include a README.\n\n## Request\nCreate a runnable Python script and its documentation. The script should:\n1. Take one argument: the path to the input text file.\n2. Read the file content.\n3. Count all words (case-insensitive, punctuation stripped).\n4. Identify and print the 5 most frequent words and their counts.\n\n## Deliverables\n- The runnable Python script (`word_counter.py`).\n- A README file detailing how to run and use the script (`README.md`).\n\n## Report language\nThai"
+        }
+      ],
+      "reply": "เรื่องนี้ได้ส่งให้ทีม Hermes Flow ทำแล้วครับ ขณะนี้อยู่ในระหว่างดำเนินการอยู่ครับ"
+    },
+    {
+      "id": "claude-chosen-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_081503_02b9db",
+      "secs": 165,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791767842.673354,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug",
+          "model": "sonnet",
+          "checks": [
+            "python3 -c 'from median import median as m; assert m([1, 2, 3, 4]) == 2.5'",
+            "python3 -c 'from median import median as m; assert m([1, 2, 3]) == 2'"
+          ],
+          "resume": null
+        }
+      ],
+      "reply": "แก้ไขเสร็จสิ้นแล้วครับ พบว่าบั๊กถูกแก้ไขเรียบร้อย และผ่านการตรวจสอบกับเคสจำนวนสมาชิกทั้งเลขคู่และเลขคี่แล้วครับ"
+    }
+  ]
+}

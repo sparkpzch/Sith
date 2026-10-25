@@ -1,0 +1,66 @@
+{
+  "summary": {
+    "passed": 2,
+    "total": 2
+  },
+  "cases": [
+    {
+      "id": "blender-claude-wrapper",
+      "expect": "claude",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181507_f86044",
+      "secs": 26,
+      "tools": [
+        "terminal",
+        "terminal"
+      ],
+      "dispatched": [
+        {
+          "at": 1791803725.247455,
+          "tool": "claude_run",
+          "workdir": "/Users/pjirawat/Downloads/Hermes/runs/20261012-minimal-bedroom",
+          "model": "sonnet",
+          "checks": [
+            "~/Downloads/Hermes/scripts/blender_check.py ~/Downloads/Hermes/runs/20261012-minimal-bedroom/scene.blend --min-meshes 3 --camera --light --has bed --has nightstand --has lamp --render render.png --min-px 1280"
+          ],
+          "resume": null,
+          "blender": true,
+          "tools": [
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status*)",
+            "Bash(git diff*)",
+            "Bash(python3 *)",
+            "Bash(npm test*)",
+            "Bash(npm run *)",
+            "Bash(node --check *)",
+            "mcp__blender-mcp__get_addon_status",
+            "mcp__blender-mcp__get_scene_info",
+            "mcp__blender-mcp__execute_blender_code",
+            "mcp__blender-mcp__look",
+            "mcp__blender-mcp__search_assets",
+            "mcp__blender-mcp__import_asset"
+          ]
+        }
+      ],
+      "reply": "ขออภัยครับ ผลลัพธ์ที่ได้เป็น **DRY_RUN** (การทดสอบคำสั่งแต่ยังไม่ได้เริ่มทำงานจริง) ทำให้ยังไม่สามารถสร้างห้องนอนตามที่สั่งได้ครับ\n\n**สถานะปัจจุบัน:**\n- **สิ่งที่ทำแล้ว:** เตรียมโฟลเดอร์งานและคัดลอกรูป ref เข้าไปที่ `~/Downloads/Hermes/runs/20261012-minimal-bedroom/ref1.png` แล้ว\n- **สิ่งที่ยังไม่ได้ทำ:** การสร้างโมเดล 3D ใน Blender และการ Render\n- **สิ่งที่ต้องดำเนินการต่อ:** ผมจะลองรันใหม่อีกครั้งเพื่อให้แน่ใจว่าระบบทำงานจริงครับ\n\n(หากคุณต้องการให้ผมลองรันด้วยวิธีอื่น หรือต้องการปรับเปลี่ยนรายละเอียด แจ้งได้เลยครับ)"
+    },
+    {
+      "id": "grill-slash",
+      "expect": "grill",
+      "ok": true,
+      "problems": [],
+      "session": "20261012_181533_69993c",
+      "secs": 14,
+      "tools": [
+        "skill_view"
+      ],
+      "dispatched": [],
+      "reply": "**ข้อ 1 — รูปแบบของเว็บไซต์**\nคุณต้องการให้เว็บนี้เป็นแบบไหนครับ\n1. Web App เต็มรูปแบบ (มีระบบสมาชิก, จัดการหลังบ้าน, เก็บข้อมูลลง Database)  ← แนะนำ: เหมาะสำหรับการใช้งานจริงในระยะยาว\n2. Landing Page อย่างเดียว (เน้นให้ข้อมูลร้านและมีปุ่มกดไปจองผ่าน LINE/เบอร์โทร)\n3. แบบกึ่งสำเร็จรูป (ใช้ Tool อย่าง Google Calendar หรือ Calendly มาฝัง)\n— grill-me ข้อ 1 · ตอบเลขหรือพิมพ์เอง · \"พอแล้ว\" = สรุป"
+    }
+  ]
+}

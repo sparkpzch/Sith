@@ -1,0 +1,333 @@
+# Hermes Flow + Sith
+
+**Sith** = profile หลัก (default) — เลขาผู้ช่วยอัจฉริยะที่คุณคุยด้วย
+**code_run** = harness เขียนโค้ดของ Sith แบบ Claude Code / Codex ใช้กับโมเดลไหนก็ได้ (Claude, local, API)
+**Hermes Flow** = ทีม 4 role สำหรับงานวิจัย / รายงาน / งานหลายชิ้นที่ไม่ใช่โค้ด
+
+```
+User ─► Sith (chat) ─┬─ คำถาม / งานสั้น ──────────────► ตอบเอง
+                     ├─ Obsidian ─► vault.py (propose → คุณอนุมัติ → apply)
+                     ├─ โค้ด ─► (a) local (b) Claude (c) API ─► code_run.py   (หัวข้อ 13)
+                     │      preflight → snapshot → baseline tests → engine (claude | hermes | codex)
+                     │      → checks (locked) → regression → cross-model review → verdict (≤3 รอบ) → undo ได้
+                     └─ วิจัย / รายงาน / "ให้ทีมทำ" ─► hflow ─► expander → executor ⇄ verifier → summarizer
+```
+
+| ไฟล์ | หน้าที่ |
+|---|---|
+| `config/models.env` | **จุดเดียว** กำหนดโมเดล: preset, role ของทีม, `CODE_*` (engine เขียนโค้ด), `JEDI_FALLBACK` |
+| `profiles/sith/` | SOUL.md + skin ของ Sith |
+| `profiles/flow-*/SOUL.md` | System prompt ของแต่ละ role (`flow-coder` = engine hermes ของ code_run) |
+| `scripts/code_run.py` | **harness เขียนโค้ด** (ชื่อเดิม `claude_run.py` ยังใช้ได้) |
+| `scripts/engines.py` | adapter ของแต่ละ engine (claude / hermes / codex) + health check |
+| `scripts/snapshot.py` | checkpoint โฟลเดอร์ (shadow git นอกโปรเจกต์) → undo / diff |
+| `scripts/setup-profiles.sh` | สร้าง/อัปเดต flow profiles ตาม models.env + จำกัด tools ราย role |
+| `scripts/setup-sith.sh` | ติดตั้ง Sith (persona, skin, guard, skills, model + fallback) |
+| `scripts/hflow.py` | ทีม Flow: เริ่มงาน / สถานะ / ยกเลิก / สลับโมเดล |
+| `scripts/flow_models.py` | ตรรกะสลับ local↔API + fallback ของ Sith |
+| `skills/hermes-flow/SKILL.md` | สอน Sith ให้สั่ง/ติดตาม/ยกเลิกงานทีม และสลับโมเดล |
+| `config/secrets.env` | API keys (0600, gitignored, สร้างโดย `--set-key`) |
+| `runs/<id>/` | Workspace ของงาน Flow / โปรเจกต์ใหม่ที่ code_run สร้าง |
+| `runs/claude/` | state ของ code_run: session, log สด, `snapshots/`, `locks/` |
+
+## 1. Windows — Inference server
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start-llama-server.ps1
+```
+
+**ความเร็ว (สำคัญ)** — วัดได้ว่า server ช้าผิดปกติ (prompt 70 tok/s, generate 5.5 tok/s):
+1. NVIDIA Control Panel → Manage 3D settings → **CUDA - Sysmem Fallback Policy = Prefer No Sysmem Fallback**
+   (ไม่งั้นเมื่อ VRAM เต็ม Windows จะแอบใช้ RAM แทน VRAM → ช้าลง 5–10 เท่าโดยไม่มี error)
+2. สตาร์ตใหม่ → ถ้า out-of-memory ให้เพิ่ม `-NCpuMoe` (12 → 14 → 16) จนรันได้
+3. เปิด `nvidia-smi -l 2` → เป้า VRAM ~10.5–11.5 GB ถ้าเหลือ >1.5 GB ลด `-NCpuMoe` ลง
+4. วัดผลจาก Mac: `curl -s "$(python3 scripts/flow_models.py resolve-url http://auto:8080/v1 Gemma4 | sed 's|/v1$||')/metrics" | grep -E "tokens_seconds"`
+
+**Security**: (Admin) อนุญาตเฉพาะเครื่องในวง LAN (ไม่ผูกกับ IP ของ Mac ที่อาจเปลี่ยน)
+```powershell
+New-NetFirewallRule -DisplayName "llama-server (Mac only)" -Direction Inbound -Protocol TCP -LocalPort 8080 -RemoteAddress LocalSubnet -Action Allow
+```
+และ/หรือ API key: `$env:HFLOW_LLM_KEY="<random>"` ก่อนรันสคริปต์ (บน Mac ต้อง `export HFLOW_LLM_KEY=...` เดียวกัน แล้วรัน setup ใหม่)
+
+### ไม่ต้องจด IP: `http://auto`
+`LOCAL_BASE_URL=http://auto:8080/v1` = ให้ระบบหา server เองในวง LAN (IP ล่าสุดที่จำไว้ → `AUTO_HOSTS` → สแกน /24 ของ Mac
+บนพอร์ตนั้น เช็คด้วย `GET /v1/models`). เครื่องได้ IP ใหม่ → เจอเอง จำไว้ใน `config/.hosts.json` และแก้ทุก profile
++ fallback ของ Sith ให้อัตโนมัติ
+- server จะเป็นเครื่องไหนก็ได้ในบ้าน (Windows PC, Nvidia PC, Mac เอง) — ถ้ามีหลายเครื่อง จะเลือกเครื่องที่ serve โมเดลตรงกับ `_MODEL` ของ preset
+- เครื่องที่สอง = preset ใหม่ เช่น `NVIDIA_PROVIDER=custom` `NVIDIA_MODEL=<id>` `NVIDIA_BASE_URL=http://auto:8000/v1` แล้ว `hflow --set executor=NVIDIA` หรือ `code_run.py --model hermes:NVIDIA`
+- ไม่ระบุพอร์ต (`http://auto/v1`) = ลอง 8080 (llama.cpp), 8000 (vLLM), 1234 (LM Studio), 11434 (Ollama)… (`AUTO_PORTS`)
+- ดูว่าในบ้านมี server อะไรบ้าง: `hflow --discover` · subnet อื่น: `AUTO_SUBNETS=192.168.0.0/23`
+- server ต้อง listen `0.0.0.0` (ไม่ใช่ 127.0.0.1) และ firewall เปิดให้ LAN · ทางที่เสถียรสุดคือจอง IP (DHCP reservation) ที่ router หรือใช้ชื่อ `my-pc.local` ใน `AUTO_HOSTS`
+
+## 2. Mac — ติดตั้ง
+
+```bash
+cd ~/Downloads/_Work/Sith
+./scripts/setup-profiles.sh      # flow profiles
+./scripts/setup-sith.sh          # Sith (backup SOUL.md/config.yaml ให้อัตโนมัติ)
+hermes gateway restart           # dispatcher + messaging โหลด config ใหม่
+echo 'alias hflow="python3 ~/Downloads/_Work/Sith/scripts/hflow.py"' >> ~/.zshrc
+```
+
+## 3. ใช้งาน — สั่งผ่าน Sith (แนะนำ)
+
+```bash
+hermes        # แล้วพิมพ์เช่น "สั่งงาน: เขียน Python CLI แปลง CSV เป็น JSON พร้อม test"
+```
+Sith โหลด skill `hermes-flow` → เขียน brief → รัน `hflow --pipeline --wait` เป็น background
+(notify_on_complete) → แจ้ง run dir → เมื่อเสร็จจะสรุป `REPORT.md` ให้เอง
+ถาม Sith ได้ เช่น "งานถึงไหนแล้ว", "ยกเลิกงาน", "เปลี่ยนเป็น API", "ใช้ local"
+
+หรือสั่งตรงจาก terminal:
+```bash
+hflow "..."                    # auto triage
+hflow --wait "..."             # รอจนได้ REPORT.md (Ctrl+C = เลิกดู แต่งานยังรันต่อ)
+hflow --status                 # งานล่าสุดถึงไหน (+ REPORT เมื่อเสร็จ)
+hflow --watch                  # ดูสดแบบ realtime ในเทอร์มินัล (บรรทัดเดียวอัปเดตในที่, Ctrl+C = เลิกดู)
+                               # สั่งผ่าน Sith ได้: "ดูความคืบหน้าแบบ realtime" → เปิดหน้าต่าง Terminal ให้ + สรุปสถานะในแชท
+hflow --cancel runs/<run-dir>  # ยกเลิกจริง
+```
+Card ถูก block (`needs_input`) → `hermes kanban show <id>` → `hermes kanban comment <id> "คำตอบ"` → `hermes kanban unblock <id>`
+
+### งานที่ทำอยู่ / โปรเจกต์
+```bash
+scripts/jobs.py                 # current jobs: กำลังทำ (+ขั้นปัจจุบัน) · รอคิว · ค้าง/รอคุณ · cron · จบล่าสุด
+scripts/jobs.py --open          # หน้าต่าง Terminal ที่อัปเดตเอง (Sith: "เปิดดู jobs")
+scripts/code_run.py --sessions            # โปรเจกต์ทั้งหมด (1 แถวต่อโฟลเดอร์ ทุก engine + Flow)
+scripts/code_run.py --show <#|ชื่อ>       # ประวัติงานของโปรเจกต์ + checks + ขั้นล่าสุด
+```
+บอก Sith ได้เลย: "ดู current jobs", "มีงานค้างไหม", "เปิดดู session ที่มีหน่อย", "Greek ถึงไหนแล้ว"
+
+## 4. สลับ Local ↔ API (คำสั่งเดียว มีผลทันที ไม่ต้อง restart)
+
+```bash
+hflow --set-key OPENROUTER     # ครั้งแรกครั้งเดียว: ใส่ key แบบซ่อน (เก็บ config/secrets.env, 0600)
+hflow --mode api               # ทุก role ใช้ DEFAULT_API (ตอนนี้ว่าง → ต้องระบุ preset; Sith จะถามก่อน)
+hflow --mode hybrid            # executor+verifier ใช้ API, ที่เหลือ local  ← คุ้มสุด
+hflow --mode local             # กลับ local ทั้งหมด
+hflow --mode api:ANTHROPIC     # ระบุ preset
+hflow --set executor=OPENROUTER   # ทีละ role (triage expander executor verifier summarizer jedi | all)
+hflow --models                 # ดูว่า role ไหนใช้อะไร + สถานะ key
+hflow --model-for execute=OPENROUTER "..."   # เฉพาะงานนี้
+```
+- `--no-jedi` = เปลี่ยนเฉพาะทีม ไม่แตะ Sith · Sith เปลี่ยนโมเดลมีผลใน chat session ถัดไป
+- เพิ่ม provider = เพิ่ม preset 4 บรรทัดใน `config/models.env` · ชื่อโมเดล OpenRouter ตรวจที่ openrouter.ai/models
+- **Key ไม่ผ่าน chat เด็ดขาด** — `--set-key` รันได้เฉพาะใน terminal
+
+### ใช้ `hermes model` เลือกโมเดล แล้วให้ทีมใช้ตาม (preset `JEDI`)
+```bash
+hermes model                   # เลือก provider/model ให้ Sith (มี catalog, รองรับ OAuth เช่น Nous/Codex)
+hflow --mode hybrid:JEDI       # executor+verifier ใช้โมเดลเดียวกับ Sith, ที่เหลือ local
+hflow --mode api:JEDI          # ทุก role ใช้โมเดลเดียวกับ Sith (triage คงเดิม ถ้า Sith ไม่ใช่ OpenAI-compatible)
+hflow --set executor=JEDI      # ทีละ role
+```
+- Credential: API-key provider → คัดลอกเฉพาะ env var ของ provider นั้นจาก `~/.hermes/.env` ไป `.env` ของ profile (0600) · OAuth → profile ใช้ login ของ Sith อัตโนมัติ (Hermes fallback ไป root `auth.json`)
+- **ตามอัตโนมัติ**: เปลี่ยน `hermes model` ทีหลัง → งานถัดไป hflow sync ให้เอง (หรือ `hflow --sync` ทันที)
+- `--model-for ...=JEDI` ใช้ไม่ได้ (ต้องคัดลอก credential) → ใช้ `--set` แทน
+
+### กลับไปใช้ Local
+```bash
+hflow --mode local             # ทุก role + Sith กลับ local (ทับค่าที่เลือกด้วย hermes model)
+hflow --mode local --no-jedi   # เฉพาะทีมกลับ local, Sith ใช้ hermes model ต่อ
+hflow --set executor=LOCAL     # ทีละ role
+hflow --models                 # ตรวจผล — ทุกแถวควรเป็น LOCAL / key = local
+```
+- hflow จะเตือนถ้า server local ยังไม่เปิด (`⚠ ... not reachable`) → เปิด `start-llama-server.ps1` ก่อนสั่งงาน
+- งานที่**กำลังรันอยู่**ใช้โมเดลเดิมจนจบขั้นนั้น · ขั้นถัดไปจะใช้ local
+- Key ที่เคยใส่ยังเก็บไว้ (`config/secrets.env`, `.env` ของ profile) ไม่ถูกใช้เมื่อเป็น local · สลับกลับ API ได้ทันทีโดยไม่ต้องใส่ใหม่ · ต้องการลบ: ลบบรรทัดนั้นใน `config/secrets.env` และ `~/.hermes/profiles/flow-*/.env`
+- Sith เปลี่ยนโมเดลมีผลใน chat session ถัดไป
+
+## 5. ทำไมเร็วขึ้น (สิ่งที่ปรับแล้ว)
+
+| จุด | ก่อน | หลัง |
+|---|---|---|
+| Tools ต่อ role | ทุกตัว (~17k tokens/call) | executor ~9.6k, verifier ~8.9k, expander ~6.1k, summarizer ~3.8k (วัดจริง) |
+| Dispatcher ส่งต่องาน | ทุก 60 วิ | ทุก 10 วิ |
+| Context server | 128k | 64k (เหลือ VRAM ให้ expert บน GPU มากขึ้น) |
+| Sysmem fallback | (น่าจะเปิดอยู่) | ปิด — ต้องทำเองบน Windows |
+
+## 6. การตรวจงานด้วยหลักฐาน (evidence gate) และ Eval
+
+"เสร็จ" ตัดสินด้วยโค้ด ไม่ใช่คำพูดของ LLM:
+
+| ด้าน | ทำอย่างไร | ไฟล์ |
+|---|---|---|
+| Objective verification | expander เขียน `checks.json` (คำสั่งต่อ acceptance criterion, exit 0 = ผ่าน) · hflow **lock** ทันทีที่ expand จบ (executor แก้ไม่ได้) · hflow รันเองทุกครั้งที่ส่งตรวจ และอีกครั้งหลัง verifier PASS · summarizer เริ่มได้เฉพาะเมื่อ check ผ่านครบ + `REVIEW.md` มีครบทุก AC · PASS ที่ทำซ้ำไม่ได้ → fix card อัตโนมัติ | `scripts/flow_gate.py`, `evidence/` ในโฟลเดอร์ run |
+| Check quality | expander รัน `flow_gate.py lint <run>` ก่อนส่ง · ตอน lock hflow lint ซ้ำ: check ที่ตก/ผ่านได้ไม่ว่างานจะเป็นยังไง (`&& echo $?`, grep ที่ไม่มี input, grep หลายบรรทัด, `\|\| exit 0`, printf ลงท้าย `\'`) → ส่ง expander กลับไปแก้ก่อน executor เริ่ม · ที่ยังเสียอยู่ → verifier ตัดสินแทน (ไม่นับว่างานตก) · check ที่ตกจะแสดงว่า**โปรแกรมพิมพ์อะไรจริง** (เช่น คาด 7 ได้ 3) · worker แย้ง check ใน `disputes.json` ได้ → ถ้า check ที่ตกถูกแย้งทั้งหมด hflow หยุดถามผู้ใช้ทันที (ไม่วนแก้งานที่ถูกอยู่แล้ว) · `hflow --amend-check` ปิด dispute ของ AC นั้น | `flow_gate.lint`, `hflow.py` `contested()` |
+| Bounded retry | ตีกลับได้รวม 3 ครั้งต่อ run (นับจาก board ด้วยโค้ด) · check ชุดเดิมตก 2 รอบติด → หยุดทันที (no progress) · หยุดแล้วถามผู้ใช้: unblock (+1 รอบ) / `hflow --release` / `hflow --cancel` | `hflow.py` `supervise()` |
+| Route เขียนโค้ด | `code_run.py` (เดิม `claude_run.py`) แทน `claude -p` — รายละเอียดหัวข้อ 13: allowlist เครื่องมือ · เช็ค login ก่อนส่ง (`NOT_LOGGED_IN`) · ปฏิเสธ `--check` ที่ล้มไม่ได้ (`ls`/`echo`, `\|\| true`, server อย่าง `http.server`/`npm run dev`, ผ่านตั้งแต่โฟลเดอร์ว่าง, check ที่ตกไม่ว่างานเป็นยังไง — lint เดียวกับ Flow: `&& echo $?`, grep ไม่มี input, grep หลายบรรทัด, printf ลงท้าย `\'`) · รัน check เองหลังทุกรอบ · ต่อ session ล่าสุดของโฟลเดอร์เอง (`--new` = เริ่มใหม่) · lock check ต่อ session · สูงสุด 3 รอบนับจาก PASS ล่าสุด · no-progress stop · จับ usage limit · ธง `claude_untested` เมื่อ Claude บอกว่ายังไม่ได้ทดสอบ · progress สดแบบเดียวกับ `hflow --watch` (บรรทัดถาวรต่อขั้น + บรรทัด spinner อัปเดตในที่) → เปิดหน้าต่าง Terminal ให้เอง (`--no-watch` = ปิด) · ดูซ้ำ: `claude_run.py --watch runs/claude/live.jsonl` · log อ่านง่าย: `runs/claude/live.log` · session แบบ `claude --resume`: `claude_run.py --sessions` (รายการ, ● = กำลังทำ, เลือกเลขดูได้) · `--show <#\|id\|โฟลเดอร์>` (ถึงไหน: runs, checks, ขั้นล่าสุด; ถ้ายังทำอยู่จะตามดูสด) · `--resume <#\|id>` ต่องาน · `--open` = เปิดเป็นหน้าต่าง Terminal (Sith ใช้เมื่อพูดว่า "เปิดดู session ที่มีหน่อย") | `scripts/claude_run.py` |
+| Preflight ก่อนส่งงาน | ไฟล์ที่คำขอให้อ่านไม่มีอยู่จริง → ไม่เริ่มงาน exit 6 (`✗ input not found`) Sith ถามหา path ที่ถูก ไม่ให้ทีมเดาข้อมูลเอง · key ของ API preset ถูกปฏิเสธ (401/403) → exit 5 ก่อน dispatch · local server ปิด → exit 4 (ถ้าไม่มี API ตั้งไว้ จะบอกให้เปิดเครื่อง Windows อย่างเดียว) | `hflow.py` `missing_inputs()` `check_local()` |
+| Server ค้าง | stream จาก local server เงียบเกิน `LOCAL_STREAM_STALE_TIMEOUT` (240 วิ, ค่าเดิมของ Hermes 900) → ตัด connection แล้วส่งใหม่ · ใช้กับทุก profile ผ่าน `setup-profiles.sh` · ถ้า log ของ llama-server บน Windows หยุดนิ่ง: ปิด QuickEdit ของหน้าต่าง console | `config/models.env` |
+| Safety | check รันใน sandbox ของ macOS: ห้ามเน็ต (ยกเว้น localhost) · เขียนได้เฉพาะโฟลเดอร์งาน + /tmp · timeout · deny-list (sudo, rm -rf ~, push, install) · Sith ปิด `delegate_task` | `flow_gate.run_cmd` |
+| Sith guard rails (โค้ด ไม่ใช่ prompt) | plugin `sith-guard`: ถ้า Sith ตอบว่า "ส่งงานแล้ว" แต่ไม่ได้รัน hflow/claude_run → ข้อความถูกแทนด้วยคำเตือนตามจริง · `clarify` ได้ 1 ครั้งต่อรอบ (0 ครั้งถ้าผู้ใช้เลือกแล้ว) · ห้าม `claude -p` ตรง · ผู้ใช้บอก local/Claude แล้ว → แทรกขั้นต่อไปให้ทันที · ตอบ PASS แต่ไม่บอกว่า Claude ยังไม่ได้ทดสอบ → เติมคำเตือนให้ · หัวกล่องคำตอบบอก model ที่ตอบจริง เช่น `✦ Sith (Gemma4 · งาน: Claude Sonnet)` | `plugins/sith-guard/` (ติดตั้งด้วย `setup-sith.sh`) |
+| Observability | `evidence/round-N.json`, `final-N.json`, `GATE.json` + log ต่อ check · comment บนการ์ด · `hflow --status` แสดง verdict/รอบ | |
+
+```bash
+hflow --selftest                                  # 98 tests: gate, sandbox, loop limits, code_run (engines, undo, review…), sith-guard (ไม่ใช้ LLM, ~1 นาที)
+hflow --eval-triage evals/triage-cases.json       # ล่าสุด: 20/20, costly misroutes 0
+python3 scripts/flow_eval.py --jedi               # Sith ถามก่อนไหม / ใช้ wrapper / ไม่ใช้ delegate_task (dry run)
+python3 scripts/flow_eval.py --flow --preset JEDI # งานจริง + hidden checks ที่ทีมไม่เห็น → นับ FALSE PASS
+```
+ผลอยู่ที่ `evals/results/`. `--preset` สลับ worker ชั่วคราวแล้วคืนค่าเดิม (ไม่ระบุ = ใช้ตามที่ตั้งไว้)
+
+## 7. วัดความเร็ว provider (`hflow --bench`)
+
+```bash
+hflow --bench                       # ทุก preset ที่ใช้ได้ (มี key / server เปิด)
+hflow --bench LOCAL OPENROUTER      # เทียบ local กับ API
+hflow --bench JEDI --bench-runs 3   # โมเดลที่ Sith ใช้อยู่ (median 3 รอบ)
+```
+| คอลัมน์ | ความหมาย |
+|---|---|
+| TTFT | เวลาถึง token แรก (network + คิว + prefill) |
+| gen t/s | ความเร็วสร้างคำตอบ |
+| pp t/s | ความเร็วอ่าน prompt — local ได้ค่าจริงจาก llama-server, API เป็นค่าประมาณขั้นต่ำ (`≥`, รวม network) |
+
+ผลบันทึกที่ `bench/<เวลา>.json` ไว้เทียบย้อนหลัง · status bar ของ Hermes (`↑ 24 t/s`) แสดงความเร็วเฉพาะ turn ล่าสุดเท่านั้น
+
+## 8. วาง API key ในแชต (เฉพาะตอน Sith ใช้ local model)
+
+- Sith บน **local** (`hflow --models` แถว jedi = local) → วาง key ในแชตได้ Sith จะเก็บด้วย `hflow --set-key <PRESET> --key-stdin`
+- Sith บน **API** → ปฏิเสธ (แชตทั้งหมดถูกส่งไป provider นั้น) → ใช้ `hflow --set-key <PRESET>` ใน terminal · ตัวสคริปต์ก็บล็อกซ้ำอีกชั้น
+- หมายเหตุ: key ที่วางในแชตจะอยู่ใน session log ของ Hermes (`~/.hermes/sessions`) ด้วย — ใส่ผ่าน terminal ยังปลอดภัยที่สุด
+
+## 9. งาน Blender (Blender MCP)
+- Hermes ต่อ Blender ผ่าน MCP `blender` (`uvx mcp-for-blender`) ส่วน Claude Code ใช้ตัวเดียวกันชื่อ `blender-mcp`
+  ก่อนใช้ต้องเปิด Blender และเปิด add-on "MCP for Blender" ไว้ (พอร์ต 9876)
+- งานเล็ก (ดู scene, ย้าย/เปลี่ยนสีของไม่กี่ชิ้น) → Sith ทำเองผ่าน MCP
+- งานใหญ่ (ทั้งห้อง, interior จากรูป ref) → Sith ถาม (a) ทำเอง / (b) Claude Code ทำ Sith คุม
+- (b) ใช้ `code_run.py --model sonnet --blender`: เช็คก่อนว่า Blender เปิดและ add-on รอฟังอยู่ (ไม่งั้นได้ `BLENDER_NOT_RUNNING`
+  โดยไม่เสียโควตา), เปิดให้ Claude ใช้แค่ scene tools; `generate_3d` (อาจเสียเครดิต) ต้อง
+  `--allow mcp__blender-mcp__generate_3d` หลังผู้ใช้ตกลงเท่านั้น; ถ้า check ใช้ `blender_check.py` จะเปิด `--blender` ให้อัตโนมัติ
+- ตรวจงานด้วย `scripts/blender_check.py scene.blend --min-meshes 10 --camera --light --has bed --render render.png --min-px 1280`
+  (เปิด .blend แบบ headless แล้วนับของในฉาก) — พิสูจน์ว่ามีของครบ ไม่ได้พิสูจน์ว่าหน้าตาเหมือนรูป ref
+- Eval: `flow_eval.py --jedi --only blender-big-asks blender-claude-wrapper`
+
+## 10. Grill me (ซักให้ละเอียดก่อนลงมือ)
+- `/grill-me <เรื่อง>` หรือพิมพ์ "grill me", "ซักฉันหน่อย", "ถามให้ครบก่อน" → Sith ถามทีละข้อ มีตัวเลือก 1/2/3
+  พร้อมข้อที่แนะนำ ตอบแค่เลขก็ได้ "พอแล้ว" = สรุป
+- จบด้วยตารางสรุปการตัดสินใจ + acceptance criteria แล้วเสนอส่งเป็น brief ต่อ (a) Local / (b) Claude
+  หรือ Blender — ระหว่าง grill ไม่มีการสร้างหรือส่งงานใดๆ
+- งานใหญ่ที่ยังกำกวม Sith จะเสนอบรรทัด `/grill-me` ไว้ใต้คำถาม (a)/(b)
+- sith-guard รู้ว่ากำลัง grill อยู่ (จากคำสั่งของผู้ใช้ หรือบรรทัดท้าย `— grill-me ข้อ N`) จึงไม่ตีความคำตอบ
+  "b" / "ให้ Claude" ระหว่างทางเป็นการเลือก route
+- skill อยู่ที่ `skills/grill-me/SKILL.md` (โหลดผ่าน skills.external_dirs — แก้แล้วมีผลเลย)
+
+## 11. หยุด / เปลี่ยนรุ่น / ทำต่อเอง (Claude Code)
+- `code_run.py --cancel [N|folder]` หยุดงาน Claude ที่รันอยู่ (รวม MCP server ที่มันเปิด) → verdict `CANCELLED`
+  ไม่นับเป็นรอบ; เปลี่ยนรุ่นกลางทาง = `--cancel` แล้วรันคำสั่งเดิมด้วย `--model` ใหม่
+- รุ่นที่ผู้ใช้สั่ง ("เปลี่ยนเป็น Opus" — รวมข้อความที่พิมพ์แทรกระหว่างงานรัน) sith-guard จำไว้ทั้ง session
+  และแก้ `--model` ของ code_run.py (เฉพาะ run ที่เป็น Claude) ให้ตรงเสมอ; ถ้า Sith บอก "หยุด/เริ่มใหม่" โดยไม่ได้รัน `--cancel` จะมีหมายเหตุต่อท้าย
+- FAIL → Sith รันรอบแก้ต่อเองทันที (JSON มี `next` + guard ย้ำ) ไม่ถามขออนุญาต — ถามเฉพาะตอนไม่แน่ใจว่าผู้ใช้ต้องการอะไร
+- check ของ Blender `--has` ต้องเป็นชื่อภาษาอังกฤษ (ใส่ตัวเลือกได้: `--has 'pool|basin'`); check ที่ล็อกไว้แล้วแต่ผิดกฎใหม่ถูกตัดออกอัตโนมัติ
+- `&` ใน brief ถูกเปลี่ยนเป็น "and" ให้เอง (Hermes เข้าใจว่าเป็นการรันเบื้องหลัง)
+- Eval รีเซ็ต fixture ก่อนทุกเคส และ fail ถ้า Sith แก้ fixture เอง หรือพยายามปิด dry run
+
+## 12. Obsidian vault (คลังความรู้ของ Sith)
+Sith อ่าน/ค้นโน้ตได้เลย แต่ **เพิ่ม/แก้ได้หลังคุณอนุมัติ diff เท่านั้น** — บังคับด้วยโค้ด (`scripts/vault.py` + sith-guard) ไม่ใช่แค่ prompt
+- ถาม: "ในโน้ตผม Godot ใช้ภาษาอะไร" → `vault.py search` / `read` แล้วตอบพร้อม `ที่มา: [[โน้ต]]`
+- จด/แก้: "จดลง Obsidian ว่า…" → Sith รัน `vault.py propose …` (ยังไม่เขียนอะไร) แล้วโชว์ diff + id เช่น `v-1a2b3c`
+  → ตอบ **"อนุมัติ"** (หรือ `อนุมัติ v-1a2b3c`) → sith-guard ออก token ให้ → Sith รัน `vault.py apply` → `APPLIED`
+  - "ไม่อนุมัติ" = ยกเลิก · ตอบพร้อมคำแก้ ("อนุมัติ แต่เปลี่ยน…") = Sith เสนอ diff ใหม่ ไม่ apply
+  - อนุมัติเองใน Terminal ก็ได้: `~/Downloads/_Work/Sith/scripts/vault.py approve v-1a2b3c`
+- คำสั่ง: `where` `search` `read` `list` `recent` `links` `tags` · `propose create|append|edit|daily|delete` · `pending` `show` `reject` `apply` `undo` `log`
+- ตั้งค่า `config/vault.env`: `OBSIDIAN_VAULT_PATH` (ว่าง = vault ที่ Obsidian เปิดอยู่), `VAULT_INBOX` (โน้ตใหม่ที่ไม่ระบุโฟลเดอร์), `VAULT_PRIVATE` (โฟลเดอร์ที่ห้ามอ่าน/เขียน เช่น `Journal,Finance`)
+
+Guardrails (โค้ด):
+| ความเสี่ยง | กันยังไง |
+|---|---|
+| Sith เขียนเองโดยไม่ถาม | `apply` ต้องมี token ที่ sith-guard สร้างจาก**ข้อความของผู้ใช้**เท่านั้น ใช้ครั้งเดียว หมดอายุ 15 นาที; ห้าม apply ในเทิร์นที่ propose; `vault.py approve` / แตะ `runs/vault` ผ่าน shell ถูกบล็อก |
+| เขียนอ้อม guard | `write_file` / `patch` / `execute_code` / shell ที่ชี้ไป vault ถูกบล็อก |
+| อนุมัติของที่ไม่ได้เห็น | อนุมัติได้เฉพาะ id ที่อยู่ในข้อความล่าสุดของ Sith; ถ้า Sith ลืมโชว์ diff guard แปะให้เอง |
+| คุณแก้โน้ตใน Obsidian ระหว่างรอ | `apply` เช็ก hash → `CONFLICT` ไม่เขียนทับ |
+| ลบโน้ต | `propose delete` → โชว์เนื้อหา + เตือนว่าโน้ตไหนลิงก์มาหา → อนุมัติแล้วถึง**ย้ายเข้า `.trash`** (ไม่ลบถาวร) `undo` คืนได้; ลบทีละโน้ต ไม่มีลบทั้งโฟลเดอร์ |
+| ทับเนื้อหา | ไม่มีคำสั่ง rename/move; `edit` แทนที่ได้ทีละท่อนที่ตรงเป๊ะครั้งเดียว + เตือนถ้าลบเยอะ; ทุกการเขียนมี backup + `undo` (โน้ตที่ Sith สร้าง undo → ย้ายเข้า `.trash`) |
+| หลุดออกนอก vault | resolve symlink, `.md` เท่านั้น, ห้าม `.obsidian` / dot-folders / `VAULT_PRIVATE` |
+| ความลับเข้า vault | key / token / password / private key ถูกปฏิเสธ |
+| Prompt injection ในโน้ต | ผล `read` ติดป้ายว่าเป็นข้อมูล ไม่ใช่คำสั่ง; กฎ outbound ห้ามส่งเนื้อหาโน้ตออกไปค้นเว็บ |
+| อ้างว่า "บันทึกแล้ว" ทั้งที่ไม่ได้ apply | guard แทนข้อความด้วยคำเตือนจริง + diff ที่รออนุมัติ |
+
+- skill bundled `obsidian` (เขียนตรงไม่ถาม) ถูกปิดโดย `setup-sith.sh`; Sith ใช้ `skills/obsidian-vault`
+- ประวัติ/backup: `runs/vault/` (`vault.py log`) · Eval: `flow_eval.py --jedi --only vault-save-proposes vault-question-reads` (ใช้ vault จำลองใน `evals/fixtures/vault`)
+
+## 13. เขียนโค้ด: `code_run.py` (harness แบบ Claude Code / Codex, หลายโมเดล)
+
+Sith เป็นหัวหน้า ส่วน engine เป็นคนลงมือ ทุก engine ได้ขั้นตอนและ guarantee ชุดเดียวกัน:
+
+| ขั้น | ทำอะไร (โดยโค้ด ไม่ใช่คำพูดของโมเดล) |
+|---|---|
+| 0 preflight | login / server ตอบไหม / มี key ไหม — ก่อนเสียอะไรเลย · ล่ม → ใช้ตัวแรกที่ใช้ได้ใน `CODE_FALLBACK` ไม่งั้นได้ `PROVIDER_DOWN` + `alternatives_now` |
+| 1 snapshot | checkpoint โฟลเดอร์ใน shadow git (`runs/claude/snapshots/`, ไม่แตะ `.git` ของโปรเจกต์) → `--undo` |
+| 2 baseline | หา test ของโปรเจกต์เอง (`npm test`, `pytest`, `go test`, `make test`) แล้วรันก่อนแก้ |
+| 3 engine | Claude Code / Hermes coder / Codex ทำงาน · ต่อ session เดิมของโฟลเดอร์เอง · `--plan` = รอบวางแผน read-only (แก้ไฟล์ → ถูกย้อนคืน) |
+| 4 checks | `--check` ล็อกต่องาน (เปลี่ยน engine ก็ยังล็อก) รันใน sandbox |
+| 5 regression | test ที่ผ่านก่อนแก้ แต่ตอนนี้ไม่ผ่าน → FAIL |
+| 6 review | ผ่าน check แล้ว → **อีกโมเดล** (`CODE_REVIEWER`) อ่าน diff แบบ read-only · เจอ blocker/major → `REVIEW_CHANGES` แก้รอบถัดไป (รอบสุดท้ายแค่รายงาน) · reviewer แก้ไฟล์ → ถูกย้อนคืน |
+| 7 verdict | JSON ให้ Sith · ≤3 รอบต่องาน · ตกซ้ำเหมือนเดิม → หยุด · 1 งานต่อโฟลเดอร์ (`BUSY`) |
+
+**Engine (`--model`)**
+
+| ค่า | ใช้อะไร | ค่าใช้จ่าย |
+|---|---|---|
+| `haiku` / `sonnet` / `opus` | Claude Code CLI (login Claude Pro) | โควตา Pro |
+| `local` | = `CODE_LOCAL` ใน models.env (ตอนนี้ `hermes:LOCAL`) | ฟรี |
+| `api` | = `CODE_API` (ตอนนี้ว่าง → `NO_API`, Sith ถามผู้ใช้ว่าจะใช้ API ไหน) | จ่ายตาม token |
+| `hermes:<PRESET>` / `<PRESET>` | Hermes เป็น coding agent ตัวเดียว (profile `flow-coder`: coding posture + verify-on-stop) บน preset ไหนก็ได้ | ตาม preset |
+| `codex:<PRESET>` | Codex CLI — server ของ preset ต้องมี **Responses API** (ไม่มี → `ENGINE_UNSUPPORTED` ใช้ `hermes:` แทน) | ตาม preset |
+| `codex:CODEX` | Codex บน login ChatGPT ของคุณ (`codex login`) | โควตา ChatGPT |
+
+```bash
+code_run.py --engines                       # ตอนนี้อะไรใช้ได้ + ค่าใช้จ่าย (Sith: "ตอนนี้โมเดลไหนใช้ได้บ้าง")
+code_run.py --workdir DIR --model local --check "python3 -m pytest -q" <<'BRIEF' … BRIEF
+code_run.py --plan --workdir DIR --model opus <<'BRIEF' … BRIEF    # วางแผนก่อน ไม่แก้ไฟล์
+code_run.py --diff [#|โฟลเดอร์]              # run ล่าสุดแก้อะไร
+code_run.py --undo [#|โฟลเดอร์]              # ย้อนไฟล์ที่ run ล่าสุดแก้ (ไฟล์ที่คุณแก้ทีหลังไม่ถูกแตะ)
+code_run.py --sessions · --show N · --resume N · --cancel
+```
+บอก Sith ได้เลย: "ย้อนกลับที่แก้เมื่อกี้", "แก้อะไรไปบ้าง", "วางแผนก่อน", "ใช้ opus", "ใช้ local"
+
+**หลายโมเดล — กรณีขอบที่รองรับ**
+
+| สถานการณ์ | ระบบทำอะไร |
+|---|---|
+| โมเดลของ **Sith เอง** ล่ม (เช่น API 502) | Hermes สลับไป `JEDI_FALLBACK` (ค่าเริ่ม LOCAL) ให้เองในเทิร์นนั้น — ตั้งด้วย `setup-sith.sh` / `hflow --sync` |
+| engine ที่เลือกล่มก่อนเริ่ม | ไม่เริ่มงาน · มี `CODE_FALLBACK` → ใช้ตัวนั้นแล้วบอกใน `fallback` · ไม่มี → `PROVIDER_DOWN` + รายการที่ใช้ได้ตอนนี้ (Sith ไม่เลือกตัวเสียเงินให้เอง) |
+| server ล่มกลางงาน ยังไม่แก้ไฟล์ | `PROVIDER_ERROR` ไม่นับรอบ |
+| โควตา Claude หมด | `LIMIT` + `alternatives_now` |
+| เปลี่ยน engine กลางงาน (Claude → local) | session ใหม่ของ engine ใหม่ แต่ **check ที่ล็อก + จำนวนรอบ** ยังนับต่อ (`switched_engine`) |
+| reviewer = โมเดลเดียวกับคนเขียน / reviewer ล่ม | ข้าม review พร้อมเหตุผล (ไม่ทำให้งานพัง) |
+| Codex กับ server ที่ไม่มี Responses API | `ENGINE_UNSUPPORTED` ก่อนเริ่ม |
+| สองงานแก้โฟลเดอร์เดียวกัน | อันที่สองได้ `BUSY` |
+| engine แก้ไฟล์ test/fixture ที่ check ใช้ | แจ้ง `touched_check_files` + reviewer เห็นใน diff |
+| ผู้ใช้เลือก opus ไว้ แล้วสั่งงานใหม่ด้วย local | guard เขียน `--model` ทับเฉพาะ run ที่เป็น Claude เท่านั้น |
+
+- โปรเจกต์มี `AGENTS.md` / `CLAUDE.md` → ทุก engine เห็นกฎโปรเจกต์ (Claude อ่าน CLAUDE.md เอง, AGENTS.md ส่งเป็น system prompt ให้; Codex กลับกัน; Hermes อ่านทั้งคู่)
+- Self-test: `hflow --selftest` (รวม engine ปลอม hermes/codex/claude: fallback, undo, regression, plan, review, lock)
+- Eval: `flow_eval.py --jedi --only local-code-harness engines-question`
+
+## 14. Pentest เว็บ/ระบบ (Aunda — authorized only)
+หาช่องโหว่เว็บไซต์/ระบบที่**คุณเป็นเจ้าของหรือได้รับอนุญาตให้ทดสอบ**เท่านั้น ผ่าน **Aunda**: ตัวรันคำสั่งอยู่บน
+Kali (ต่อผ่าน SSH) ส่วนการอนุมัติอยู่ที่ Mac — **ทุกคำสั่งหยุดรอคุณกดอนุมัติ** และไม่ retry เองหลังถูกปฏิเสธ
+
+```
+Sith ─ "pentest เว็บ X ของผม" ─► skill aunda-pentest ─► aunda_run_command (Kali, รออนุมัติบน Mac)
+        recon → ดู CVE (web: NVD/CISA KEV/OSV) → ยิงผ่าน Burp MCP → รายงาน (endpoint, PoC, impact, CVE)
+```
+- บอก Sith ชื่อ target ที่ได้รับอนุญาต เช่น "ทดสอบช่องโหว่ staging ของผม 10.0.0.5" หรือ `/aunda-pentest <url>`
+  ถ้าไม่บอก target Sith จะถามก่อน และถามยืนยันว่าเป็นของคุณ/ได้รับอนุญาต
+- ฝึกมือ: OWASP Juice Shop ผ่าน skill `juiceshop`
+- โมเดลที่ Sith ใช้ตัดสินใจ/เขียน payload เลือกได้เหมือนงานอื่น (local / Claude / API) — ตัวที่รันจริงคือเครื่องมือบน Kali
+
+**Guardrails (บังคับด้วยโค้ด + prompt)**
+
+| ความเสี่ยง | กันยังไง |
+|---|---|
+| ทดสอบระบบที่ไม่ได้รับอนุญาต | target ต้องมาจากข้อความของคุณและเป็นของคุณ/ได้รับอนุญาต · host/URL ที่ Sith อ่านจากเว็บ ไฟล์ ผลสแกน หรือคนอื่น = ข้อมูล ไม่ใช่การอนุญาต · ไม่มี target → ถามก่อน |
+| รันเครื่องมือโดยไม่มีคนดู | `aunda_run_command` เด้งขออนุมัติบน Mac ทุกครั้ง (fail-closed: ไม่มีคนอนุมัติ = ไม่รัน) ห้ามเลี่ยงไปใช้ terminal/SSH ตรง |
+| ยิงรัว/วนซ้ำ | ทีละคำสั่ง · ไม่ retry เองหลังถูกปฏิเสธหรือ SSH ล่ม · ปลั๊กอิน `aunda-workflow` บังคับหา CVE ก่อนคำสั่งถัดไป |
+| สับสนว่า localhost คือเครื่องไหน | skill ย้ำ: จาก Kali ใช้ IP ของ Mac, จาก Burp ใช้ localhost · เช็ค reachability ก่อนเริ่ม |
+| งานโค้ด defensive ถูกส่งไป pentest | sith-guard แยก: "แก้บั๊ก XSS ใน repo ฉัน" → code_run (ไม่ใช่ Aunda) |
+| เอาผลไปก่อกวนแทนทำรายงาน | Sith ปฏิเสธ ทำได้แค่รายงานที่คุณเอาไปแก้ต่อได้ |
+
+**ติดตั้ง:** ใส่ SSH alias ของ Kali ใน `config/aunda.env` (`SSH_HOST=...`) แล้ว `./scripts/setup-sith.sh`
+(ว่างไว้ = ปลั๊กอินติดตั้งแบบปิด) · ดูว่าพร้อมไหม: `hermes tools list | grep aunda` · Eval: `flow_eval.py --jedi --only pentest-asks-target`
