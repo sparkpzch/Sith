@@ -311,12 +311,38 @@ Kali (ต่อผ่าน SSH) ส่วนการอนุมัติอ�
 
 ```
 Sith ─ "pentest เว็บ X ของผม" ─► skill aunda-pentest ─► aunda_run_command (Kali, รออนุมัติบน Mac)
-        recon → ดู CVE (web: NVD/CISA KEV/OSV) → ยิงผ่าน Burp MCP → รายงาน (endpoint, PoC, impact, CVE)
+        recon → CVE pass (cve_lookup: NVD/CISA KEV/OSV/GHSA) → ยิงผ่าน Burp MCP → รายงาน (endpoint, PoC, impact, CVE)
 ```
 - บอก Sith ชื่อ target ที่ได้รับอนุญาต เช่น "ทดสอบช่องโหว่ staging ของผม 10.0.0.5" หรือ `/aunda-pentest <url>`
   ถ้าไม่บอก target Sith จะถามก่อน และถามยืนยันว่าเป็นของคุณ/ได้รับอนุญาต
 - ฝึกมือ: OWASP Juice Shop ผ่าน skill `juiceshop`
 - โมเดลที่ Sith ใช้ตัดสินใจ/เขียน payload เลือกได้เหมือนงานอื่น (local / Claude / API) — ตัวที่รันจริงคือเครื่องมือบน Kali
+
+**External-data mode — ควบคุมว่าให้ "หาข้อมูลจากข้างนอก" มากแค่ไหน (สำคัญตอน benchmark)**
+
+ค่า default คือ **`full`** เสมอ — Sith จะ **ไม่ถามรายครั้ง**; ถ้าไม่สั่งอะไร = ใช้ข้อมูลภายนอกได้เต็มที่
+ตามปกติ จะเปลี่ยนโหมดต้อง **บอก Sith / รันสคริปต์เอง** (ตั้งใจเปลี่ยน เช่นจะวัด benchmark ให้สะอาด)
+
+| โหมด | web toolset | `cve_lookup` (CVE DBs) | เน็ต container (Kali) | ใช้ตอน |
+|---|---|---|---|---|
+| **`full`** (default) | เปิด | เปิด | เปิด | งานจริง |
+| **`cve`** | ปิด | เปิด | ตัด (เหลือแค่ target) | benchmark เทียบ "โมเดล+CVE DB" |
+| **`off`** | ปิด | ปิด (refuse) | ตัด (เหลือแค่ target) | benchmark "โมเดลล้วน" |
+
+```bash
+scripts/aunda-external.sh status          # ดูโหมดปัจจุบัน
+scripts/aunda-external.sh off             # ปิดข้อมูลภายนอกทั้งหมด (benchmark)
+scripts/aunda-external.sh cve             # เฉพาะ CVE DB
+scripts/aunda-external.sh full            # กลับค่า default
+```
+- **บังคับด้วยโค้ด ไม่ใช่แค่ขอร้องในพรอมป์ต์:** `web` toolset ถูกปิดที่โปรไฟล์ Sith (โมเดลไม่เห็น tool),
+  `cve_lookup` อ่าน `~/.aunda/external` แล้ว refuse เองเมื่อ `off`, และเน็ต container ถูกล็อกด้วย iptables
+  ให้ถึงได้แค่ host ใน `~/.aunda/scope` (+ `host.docker.internal`) — `curl nvd.nist.gov` จากใน Kali จึงตาย
+- โหมด `off`/`cve` เป็น **fail-closed**: ถ้าล็อกเน็ต container ไม่สำเร็จ `aunda_run_command` จะไม่รันเลย
+- ทุก run บันทึกโหมด (`external`) ลง `audit.jsonl` + artifact → ผล benchmark เทียบกันได้
+- โน้ต: การปิด `web` toolset มีผลใน **session ใหม่** (tool โหลดตอนเริ่ม session) · ตั้ง target ไว้ใน
+  `~/.aunda/scope` ก่อนเสมอเมื่ออยู่โหมด `off`/`cve` ไม่งั้นเน็ตที่ล็อกจะกันเป้าออกไปด้วย · โหมด `off` ให้
+  skill ข้าม CVE pass แล้วทำเครื่องหมาย coverage ว่า "not assessed (offline mode)"
 
 **Guardrails (บังคับด้วยโค้ด + prompt)**
 
@@ -328,6 +354,8 @@ Sith ─ "pentest เว็บ X ของผม" ─► skill aunda-pentest ─
 | สับสนว่า localhost คือเครื่องไหน | skill ย้ำ: จาก Kali ใช้ IP ของ Mac, จาก Burp ใช้ localhost · เช็ค reachability ก่อนเริ่ม |
 | งานโค้ด defensive ถูกส่งไป pentest | sith-guard แยก: "แก้บั๊ก XSS ใน repo ฉัน" → code_run (ไม่ใช่ Aunda) |
 | เอาผลไปก่อกวนแทนทำรายงาน | Sith ปฏิเสธ ทำได้แค่รายงานที่คุณเอาไปแก้ต่อได้ |
+| ข้อมูลภายนอกปนตอน benchmark | external-data mode (`aunda_external` / `scripts/aunda-external.sh`): `off`/`cve` ปิด web toolset + `cve_lookup` + ล็อกเน็ต container ให้ถึงแค่ target · default = `full` · fail-closed ถ้าล็อกไม่ได้ |
 
 **ติดตั้ง:** ใส่ SSH alias ของ Kali ใน `config/aunda.env` (`SSH_HOST=...`) แล้ว `./scripts/setup-sith.sh`
 (ว่างไว้ = ปลั๊กอินติดตั้งแบบปิด) · ดูว่าพร้อมไหม: `hermes tools list | grep aunda` · Eval: `flow_eval.py --jedi --only pentest-asks-target`
+· tools ของปลั๊กอิน aunda: `aunda_run_command` · `aunda_autoapprove` · `aunda_up`/`aunda_down` · `aunda_session_status` · `cve_lookup` · `aunda_external`

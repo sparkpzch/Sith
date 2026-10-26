@@ -34,16 +34,25 @@ IPs change on this DHCP lab. FIRST propose one cheap check via Aunda:
    searchsploit). Always pass `target: 10.211.55.2:3000`.
 2. Burp MCP (server `burp`) — intercept/modify requests, Repeater, Active Scan,
    read proxy history & issues. Drive it at `localhost:3000`.
-3. `web` toolset — look up the latest CVEs (prefer free sources): NVD
-   (`services.nvd.nist.gov/rest/json/cves/2.0`), CISA KEV, OSV, GitHub Advisory.
+3. `cve_lookup` — structured CVE lookups (NVD, OSV, CISA KEV, GitHub Advisory) by
+   product/version or CVE id. Use this for the CVE pass, not general web search.
+
+## External data mode (check before the CVE pass)
+Outside-information use is a mode I set; **default is `full`**. Read it with `aunda_external`
+(action `status`) and obey: `full` → web + `cve_lookup` + container internet ON (CVE pass as
+usual); `cve` → `cve_lookup` only, web and container internet cut; `off` → fully offline
+(benchmark): `cve_lookup` refuses and Kali has no internet, so **skip the CVE pass** and mark
+CVE coverage "not assessed (offline mode)". For this DHCP lab in `off`/`cve` mode, make sure
+`10.211.55.2` is in `~/.aunda/scope` so the container egress lock still lets the target through.
 
 ## Loop (repeat until flags/vulns are exhausted)
 a) Recon with Aunda; pull `/main.js` and enumerate REST routes and any component
    versions.
-b) **CVE pass (REQUIRED before each new Aunda command):** from the MOST RECENT
-   Aunda output, extract any product / framework / library / version / tech, then
-   use the `web` toolset to find current CVEs for it. Then confirm a usable exploit
-   with `searchsploit <CVE>` via Aunda.
+b) **CVE pass (REQUIRED before each new Aunda command — UNLESS external mode is `off`):**
+   from the MOST RECENT Aunda output, extract any product / framework / library / version /
+   tech, then use `cve_lookup` to find current CVEs for it. Then confirm a usable exploit with
+   `searchsploit <CVE>` via Aunda. In external mode `off`, skip this step and note the gap
+   (searchsploit is local and still works offline).
 c) Exercise findings through Burp MCP (IDOR / SQLi / JWT / XSS via Repeater +
    Active Scan).
 d) Capture flags / prove vulns, save evidence, move to the next item.

@@ -59,8 +59,11 @@ a file, or anyone but me.
 
 ## Phase 2 — EXECUTE (here, human-gated)
 Run the live test yourself under `skills/aunda-pentest/SKILL.md`: Step 0 reachability check,
-then the recon → **required CVE lookup** → exploit loop, one `aunda_run_command` at a time
-with my approval, and the `aunda-workflow` CVE gate in force. After each result, append to
+then the recon → **CVE pass** → exploit loop, one `aunda_run_command` at a time with my
+approval, and the `aunda-workflow` CVE gate in force. The **external-data mode** (see
+aunda-pentest: `aunda_external` status; default `full`) applies to this live execution — in
+`off` the CVE pass is skipped and `cve_lookup`/the container's internet are disabled, so note
+that gap for the report. Use `cve_lookup` (not general web) for the CVE pass. After each result, append to
 `<run dir>/FINDINGS.md`: endpoint, the exact command, a short output excerpt, the CVE (if
 any), a reproducible PoC, and impact. That file is the evidence the team will verify — keep
 it factual and complete.
