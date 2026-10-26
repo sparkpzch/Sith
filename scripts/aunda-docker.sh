@@ -33,6 +33,8 @@ case "${1:-up}" in
         "$IMAGE" >/dev/null
       echo "started: $NAME"
     fi
+    # Enforce the current external-data mode's egress policy (off/cve → internet cut, target only).
+    "$ROOT/scripts/aunda-egress.sh" "$NAME" || true
     ;;
   down)
     docker rm -f "$NAME" >/dev/null 2>&1 && echo "removed: $NAME" || echo "not running: $NAME"
