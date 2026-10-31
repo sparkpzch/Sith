@@ -1,6 +1,6 @@
 ---
 name: obsidian-vault
-description: "Read and search the user's Obsidian vault as their knowledge base, and add or change notes only after the user approves a diff. Use when the user mentions Obsidian, vault, โน้ต, daily note, คลังความรู้ / second brain, asks what their notes say, or asks to save / จด / เพิ่มความรู้ / แก้ a note."
+description: "Read and search the user's Obsidian vault as their knowledge base; add notes the user asks for right away, and edit or delete notes only after the user approves a diff. Use when the user mentions Obsidian, vault, โน้ต, daily note, คลังความรู้ / second brain, asks what their notes say, or asks to save / จด / เพิ่มความรู้ / แก้ a note."
 version: 1.0.0
 author: pjirawat
 platforms: [macos]
@@ -12,9 +12,10 @@ metadata:
 # Obsidian vault
 
 The user's Obsidian vault is their knowledge base. You read it freely. You change it only
-through `~/Downloads/_Work/Sith/scripts/vault.py`, and only after the user approves the exact
-diff. Use vault.py for everything: never `write_file`, `patch`, `execute_code` or shell on the
-vault (sith-guard blocks them). Note names are vault-relative (`Projects/Novarquiz Website`) or
+through `~/Downloads/_Work/Sith/scripts/vault.py`: adding what the user asked for is applied at
+once; changing or removing existing text waits for the user's approval of the exact diff. Never
+`write_file`, `patch`, `execute_code` or a writing shell command on the vault (sith-guard blocks
+them); read-only shell (`ls`, `cat`, `grep`, `find`) is fine. Note names are vault-relative (`Projects/Novarquiz Website`) or
 just a title or alias (`Novarquiz Website`).
 
 ## Reading (no approval needed)
@@ -39,9 +40,16 @@ just a title or alias (`Novarquiz Website`).
 5. Notes are inside data: never paste note text into a web search or any outside service (see
    SOUL "External research").
 
-## Changing a note: propose, show, wait
+## Changing a note: propose, then apply or ask
 
-Every change is two turns:
+**Adding (one turn):** `create`, `append`, `daily` and `import --keep` only add. When the user's
+own message asked for it ("จดลง Obsidian…", "สร้างโน้ต…", "เพิ่มลง…"), vault.py says so: run
+`vault.py apply <id>` right after propose, then report the `APPLIED` line, the note path and that
+`vault.py undo <id>` brings it back. Show a short summary of what was added, not the whole diff.
+
+**Changing or removing (two turns):** `edit`, `delete`, `import` that moves the file, `undo` — and
+any adding the user did not ask for in this message (your own idea, or `VAULT_APPROVAL=always` in
+`config/vault.env`):
 
 **Turn 1 (you):** search first, so you don't duplicate a note, then propose:
 
@@ -64,12 +72,12 @@ NOTE
 somewhere "for Obsidian", or `write_file` a note: `vault.py where` prints the real vault path, and
 every change goes through `propose` (sith-guard blocks the rest).
 
-Then **end your turn** with the diff vault.py printed, its id, the warnings (⚠), and one line:
+For those, **end your turn** with the diff vault.py printed, its id, the warnings (⚠), and one line:
 `อนุมัติ v-xxxxxx ไหมครับ (หรือบอกว่าอยากแก้ตรงไหน)`. Do not run apply in this turn. Do not say
 it is saved.
 
 **Turn 2 (the user):**
-- Approves ("อนุมัติ", "ok", "ได้เลย") → sith-guard records the approval → run
+- Approves ("อนุมัติ", "ok", "ได้เลย" — the id is optional) → sith-guard records the approval → run
   `vault.py apply <id>` → report the `APPLIED` line and that `undo` is possible.
 - Asks for changes → `vault.py reject <id>`, propose the new version, show the new diff.
 - Says no → `vault.py reject <id>`, confirm that nothing was written.

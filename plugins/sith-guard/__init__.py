@@ -40,6 +40,12 @@ running anything, and looped on `clarify` until the turn timed out. These hooks 
                         into a stand-in "obsidian" folder outside the real vault are blocked
                         (files come in with `vault.py propose import`). A proposal missing from the reply is appended to it; a reply
                         claiming "saved to Obsidian" without an APPLIED result is replaced.
+  computer use          on top of Hermes' per-action approval: app tiers (browser look-only, terminal / IDE
+                        click-only, password managers / System Settings / installers look-only), capture before
+                        input, no secrets / card / ID numbers and nothing typed into password-type fields,
+                        send / delete / pay clicks wait for the user's "อนุมัติ" next message, blocked under
+                        --yolo, "clicked / sent" claims checked against what really ran, audit log in
+                        runs/desktop/.
 
 Installed by scripts/setup-sith.sh into ~/.hermes/plugins/ (default profile only).
 """
@@ -57,6 +63,9 @@ CLAUDE_RUN = CODE_RUN            # claude_run.py is the old name of the same har
 JOBS = "~/Downloads/_Work/Sith/scripts/jobs.py"
 VAULT = "~/Downloads/_Work/Sith/scripts/vault.py"
 
+# "ทำไรได้บ้าง", "สร้างเกมได้มั้ย", "what can you do": a question about Jedi, not an order (SOUL: answer, don't build)
+QUESTION_ASK = re.compile(r"ได้บ้าง|ได้\s*(มั้ย|ไหม|ป่ะ|ป่าว|หรือเปล่า|รึเปล่า|หรือไม่)|ทำ\s*(อะไร|ไร)|คืออะไร|ยังไง|อย่างไร|"
+                          r"\bcan you\b|\bwhat can\b|\bare you able\b|\bhow (do|does|to)\b", re.I)
 WORK = re.compile(r"สร้าง|เขียน|แก้|ทำ|พัฒนา|ให้ทีม|สั่งงาน|build|make|write|fix|create|implement|refactor", re.I)
 CHOSE_LOCAL = re.compile(r"ใช้\s*local|\blocal\s*(model|team|ทีม)?\b.*(ทำ|team)|\(a\)\s*$|^\s*a\s*$|ตอบ\s*a\b", re.I)
 CHOSE_CLAUDE = re.compile(r"ใช้\s*claude|ให้\s*claude|claude\s*code|/claude|\(b\)\s*$|^\s*b\s*$|ตอบ\s*b\b|frontier",
@@ -77,8 +86,11 @@ INTERPRETER_PREFIX = re.compile(r"\bpython3?\s+((?:~|/Users/[^/\s]+)/Downloads/_
 # --sessions / --show / --watch only look at sessions: not a dispatch, and their old verdicts are not this turn's
 DISPATCH_CMD = re.compile(r"hflow\.py\b.*--pipeline|(?:claude|code)_run\.py\b"
                           r"(?![^<\n]*\s--(?:sessions|projects|show|watch|engines|diff|undo|cancel)\b)")
+# A claim says it happened ("ได้ส่ง…", "กำลังส่ง…", "…ส่งให้ทีมแล้ว"); "ส่งทีมโค้ดทำได้" in a list of what
+# Jedi can do is not one.
+_HANDOFF = r"(ส่ง|มอบ)(งาน)?(นี้)?\s*(ให้|ไป(ยัง|ให้)?|ต่อ)?\s*(กับ)?\s*(ทีม|claude|hermes\s*flow|flow|codex|engine|coder)"
 CLAIM = re.compile(
-    r"(ส่ง|มอบ)(งาน)?(นี้)?\s*(ให้|ไป(ยัง|ให้)?|ต่อ)?\s*(กับ)?\s*(ทีม|claude|hermes\s*flow|flow|codex|engine|coder)"
+    r"(ได้|กำลัง|ทำการ)\s*" + _HANDOFF + r"|" + _HANDOFF + r"[^\n]{0,40}(แล้ว|เรียบร้อย)"
     r"|(ได้|ถูก)ส่ง(งาน)?.{0,15}(ทีม|claude|flow)"
     r"|dispatched|sent (it |this |the task )?to (the )?(team|claude|flow)|handed (it )?(off|over) to",
     re.I)
@@ -111,7 +123,7 @@ OOB = re.compile(r"\[/?OUT-OF-BAND USER MESSAGE[^\]]*\]")
 STOP_CLAIM = re.compile(r"หยุดงาน|ยกเลิกงาน|เริ่มงานใหม่|รันใหม่|เปลี่ยน(ไป)?(ใช้|เป็น).{0,20}(opus|sonnet|haiku)|"
                         r"\b(stop(ping)?|cancel(l?ing)?|restart(ing)?)\b", re.I)
 RUNNING_DIR = Path(os.environ.get("HFLOW_CLAUDE_STATE",
-                                  Path.home() / "Downloads" / "Hermes" / "runs" / "claude")) / "running"
+                                  Path.home() / "Downloads" / "_Work" / "Sith" / "runs" / "claude")) / "running"
 MODEL_FLAG = re.compile(r"(--model[ =])(\S+)")
 
 
@@ -181,7 +193,7 @@ APPLIED = re.compile(r"(APPLIED|UNDONE) (v-[0-9a-f]{6})")
 VAULT_APPLY = re.compile(r"vault\.py\s+(apply|undo)\s+(v-[0-9a-f]{6})")
 SAVED_CLAIM = re.compile(r"(บันทึก|เพิ่ม|เขียน|แก้(ไข)?|อัปเดต|อัพเดท|สร้าง|ลบ|ย้าย).{0,200}(แล้ว|เรียบร้อย|สำเร็จ)|"
                          r"\b(saved|added|written|updated|created|deleted|removed|trashed|moved|imported)\b", re.I)
-VAULT_WRITE = re.compile(r"จด|บันทึก|เพิ่ม|เขียน|แก้|สร้าง|อัปเดต|อัพเดท|ลบ|ย้าย|นำเข้า|คัดลอก|ก๊อป|"
+VAULT_WRITE = re.compile(r"ทำเลย|ลุย|proceed|go ahead|do it|จด|บันทึก|เพิ่ม|เขียน|แก้|สร้าง|อัปเดต|อัพเดท|ลบ|ย้าย|นำเข้า|คัดลอก|ก๊อป|"
                          r"save|add|write|edit|update|create|append|delete|remove|move|import|copy", re.I)
 # a path segment that stands in for the vault: "obsidian/…", "Obsidian Notes/…", "my-vault/…"
 FAKE_VAULT = re.compile(r"(^|[\s/'\"=])[^\s/'\"]*(obsidian|vault)[^\s/'\"]*(?=[/'\"\s]|$)", re.I)
@@ -195,7 +207,7 @@ def vault():
     if _vault_mod is None:
         try:
             spec = importlib.util.spec_from_file_location(
-                "hermes_vault", Path.home() / "Downloads" / "Hermes" / "scripts" / "vault.py")
+                "sith_vault", Path(VAULT).expanduser())
             _vault_mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(_vault_mod)
         except Exception:
@@ -244,6 +256,28 @@ def vault_private_read(path: str) -> str:
     except ValueError:
         return ""
     return v.blocked_reason(rel)
+
+
+# ls / cat / grep … on the vault only look: allowed (private and dot-folders still not)
+READ_ONLY_SHELL = re.compile(r"^(cd|ls|cat|head|tail|wc|stat|file|du|tree|grep|rg|egrep|find|pwd|echo|"
+                             r"printf|sort|uniq|less|mdls|realpath|vault\.py)$")
+SHELL_PATH = re.compile(r"""'([^']*)'|"([^"]*)"|((?:~|/)\S*)""")
+
+
+def vault_read_only(cmd: str) -> str:
+    """'' when `cmd` only reads the vault; else why it is not allowed through the shell."""
+    if re.search(r"[<>`]|\$\(|\bfind\b.*-(delete|exec|ok)\b|\bsed\b|\btee\b", cmd):
+        return "it writes or runs something"
+    for part in re.split(r"\s*(?:&&|\|\||;|\|)\s*", cmd.strip()):
+        word = part.split(maxsplit=1)[0] if part.strip() else ""
+        if word and not READ_ONLY_SHELL.match(os.path.basename(word)):
+            return f"`{word}` is not a read-only command"
+    for m in SHELL_PATH.finditer(cmd):
+        path = next(g for g in m.groups() if g is not None)
+        why = vault_private_read(path) if touches_vault(path) else ""
+        if why:
+            return why
+    return ""
 
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
@@ -305,6 +339,217 @@ def secret_read(tool_name: str, args: dict, model: str) -> str:
             "credentials, the environment) while Jedi runs on an API provider, so the key would be sent to it. "
             "Never read, print or echo a key. If a key must be set or checked, tell the user to run "
             "`hflow --set-key <PRESET>` in their own Terminal. Do not try another way.")
+
+
+# --------------------------------------------------------------------------- computer use
+# Hermes' computer_use tool already asks before every action and hard-blocks logout / empty-trash keys.
+# On top of that, the same policy Claude Code and Codex apply to desktop control:
+#   tiers      browsers are read-only (web goes through the `browser` tool), terminals / IDEs take clicks
+#              but no typing (shell goes through `terminal` and its guards), password managers / System
+#              Settings / Keychain / installers are look-only; other apps: full
+#   look first no input before a capture told us which app is in front
+#   never      typing secrets (API keys, card / ID numbers) or anything into a password / PIN / card field
+#   approval   send / submit / delete / pay / … clicks and send shortcuts wait for the user's "อนุมัติ"
+#              in the next message (the description of what will be clicked is shown first)
+#   honesty    "clicked / sent" with nothing done is replaced; done but never re-captured gets a caveat
+#   audit      every action (and every block) is a line in runs/desktop/<date>.jsonl (typed text redacted)
+CU_READ = {"capture", "list_apps", "list_windows", "wait"}
+CU_TIER_ACTIONS = {"read": CU_READ | {"scroll", "focus_app"},
+                   "click": CU_READ | {"scroll", "focus_app", "click", "double_click"},
+                   "look": CU_READ}
+CU_BROWSER = re.compile(r"safari|chrome|chromium|firefox|\bedge\b|\barc\b|brave|opera|vivaldi|orion|\bzen\b|"
+                        r"thebrowser", re.I)
+CU_TERMINAL = re.compile(r"terminal|iterm|\bwarp\b|ghostty|kitty|alacritty|wezterm|\bhyper\b|visual studio code|"
+                         r"\bcode\b|vscode|cursor|windsurf|xcode|pycharm|intellij|webstorm|\brider\b|clion|goland|"
+                         r"android studio|sublime|\bzed\b|bbedit", re.I)
+CU_LOCKED = re.compile(r"system settings|system preferences|systempreferences|keychain|\bpasswords\b|1password|"
+                       r"bitwarden|lastpass|dashlane|keepass|enpass|securityagent|installer|loginwindow", re.I)
+CU_SECRET = re.compile(r"\b(sk-(ant-)?[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|"
+                       r"xox[abprs]-[\w-]{10,}|AIza[\w-]{30,}|hf_\w{30,})|-----BEGIN [A-Z ]*PRIVATE KEY")
+CU_SENSITIVE_FIELD = re.compile(r"password|passcode|รหัสผ่าน|\bpin\b|รหัส\s*pin|\botp\b|cvv|cvc|security code|"
+                                r"card number|เลขบัตร|หมายเลขบัตร|บัตรเครดิต|เลขประจำตัวประชาชน|passport|"
+                                r"\bssn\b|api.?key|secret|\btoken\b|securetextfield", re.I)
+CU_IRREVERSIBLE = re.compile(r"\b(send|submit|publish|post|tweet|reply|delete|remove|trash|erase|pay|purchase|buy|"
+                             r"order|checkout|confirm|transfer|withdraw|accept|agree|allow|sign up|create account|"
+                             r"install|uninstall|empty|unsubscribe|share)\b|ส่ง|ยืนยัน|ลบ|ชำระ|จ่าย|ซื้อ|โพสต์|"
+                             r"เผยแพร่|โอน|ถอน|ยอมรับ|อนุญาต|ติดตั้ง|สมัคร|แชร์|ตอบกลับ", re.I)
+CU_SEND_KEYS = {frozenset({"cmd", "return"}), frozenset({"cmd", "enter"}), frozenset({"ctrl", "return"}),
+                frozenset({"ctrl", "enter"}), frozenset({"cmd", "delete"}), frozenset({"cmd", "backspace"})}
+CU_ELEMENT_LINE = re.compile(r"#(\d+) (\S+) (['\"])(.*?)\3 @")
+CU_APP_LINE = re.compile(r"\bapp[\"']?\s*[:=]\s*[\"']?([^\"'\n,}]+)")
+# "กดส่งแล้ว", "พิมพ์เรียบร้อย", "clicked Send" — what the user would read as "it happened on my Mac"
+CU_CLAIM = re.compile(r"(กด|คลิก|พิมพ์|ส่ง|เปิด|ปิด|ลบ|ตั้งค่า|เลือก|กรอก|ย้าย|บันทึก|สร้าง|เขียน|แก้|เพิ่ม).{0,30}"
+                      r"(แล้ว|เรียบร้อย|สำเร็จ)|\b(clicked|typed|sent|opened|submitted|saved|closed|created)\b", re.I)
+DESKTOP_LOG = Path(CODE_RUN).expanduser().parents[1] / "runs" / "desktop"
+
+
+def cu_tier(app: str) -> str:
+    """'look' | 'read' | 'click' | 'full' for an app name or bundle id."""
+    if CU_LOCKED.search(app):
+        return "look"
+    if CU_BROWSER.search(app):
+        return "read"
+    if CU_TERMINAL.search(app):
+        return "click"
+    return "full"
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        n = int(d) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def cu_secret(text: str) -> str:
+    """Why `text` must not be typed by Jedi ('' when it may)."""
+    if CU_SECRET.search(text):
+        return "it looks like an API key, token or private key"
+    for run in re.findall(r"\d[\d -]{11,22}\d", text):
+        digits = re.sub(r"\D", "", run)
+        if 13 <= len(digits) <= 19 and _luhn(digits):
+            return "it looks like a card number"
+        if len(digits) == 13:
+            return "it looks like a national ID number"
+    return ""
+
+
+def _cu_payload(result) -> tuple[dict, str]:
+    """(JSON dict, plain text) of a computer_use result: a JSON string, or the multimodal envelope."""
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return {}, result
+    if isinstance(result, dict):
+        text = result.get("text_summary") or next(
+            (c.get("text", "") for c in result.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"),
+            "")
+        try:
+            data = json.loads(text.partition("\n\n")[0]) if text.startswith("{") else {}
+        except ValueError:
+            data = {}
+        return {**data, **{k: v for k, v in result.items() if k not in ("content", "_multimodal")}}, text or json.dumps(result)
+    return {}, str(result)
+
+
+def cu_screen(result) -> dict | None:
+    """{'app', 'title', 'elements': {index: (role, label, bounds)}} when the result carries a capture."""
+    data, text = _cu_payload(result)
+    elements = {}
+    for e in data.get("elements") or []:
+        if isinstance(e, dict) and "index" in e:
+            elements[int(e["index"])] = (str(e.get("role", "")), str(e.get("label", "")), e.get("bounds"))
+    for idx, role, _q, label in CU_ELEMENT_LINE.findall(text):
+        elements.setdefault(int(idx), (role, label, None))
+    app = data.get("app") or (m.group(1).strip() if (m := CU_APP_LINE.search(text)) else "")
+    if not (elements or app):
+        return None
+    return {"app": str(app), "title": str(data.get("window_title", "")), "elements": elements}
+
+
+def cu_target(args: dict, screen: dict) -> tuple[str, str]:
+    """(role, label) of the element an action aims at — by index, or the element under a coordinate."""
+    els = screen.get("elements", {})
+    for key in ("element", "to_element", "from_element"):
+        if isinstance(args.get(key), int) and args[key] in els:
+            role, label, _ = els[args[key]]
+            return role, label
+    xy = args.get("coordinate")
+    if isinstance(xy, list) and len(xy) == 2:
+        hits = [(w * h, role, label) for role, label, b in els.values()
+                if isinstance(b, list) and len(b) == 4 and (x := b[0]) <= xy[0] <= x + (w := b[2])
+                and (y := b[1]) <= xy[1] <= y + (h := b[3])]
+        if hits:
+            _, role, label = min(hits)          # the innermost element
+            return role, label
+    return "", ""
+
+
+def _cu_keys(keys: str) -> frozenset:
+    alias = {"command": "cmd", "control": "ctrl", "enter": "return", "⌘": "cmd"}
+    return frozenset(alias.get(p, p) for p in (q.strip().lower() for q in re.split(r"\s*\+\s*", keys or "")) if p)
+
+
+def cu_log(sid: str, entry: dict) -> None:
+    """One audit line per desktop action or block; typed text is never stored, only its length."""
+    entry = dict(entry)
+    for key in ("text", "value"):
+        if isinstance(entry.get("args", {}).get(key), str):
+            entry["args"] = {**entry["args"], key: f"<{len(entry['args'][key])} chars>"}
+    try:
+        import time
+        DESKTOP_LOG.mkdir(parents=True, exist_ok=True)
+        line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "session": sid, **entry}
+        with open(DESKTOP_LOG / f"{time.strftime('%Y-%m-%d')}.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def cu_bypass(sid: str) -> bool:
+    """Hermes approvals are off (--yolo, /yolo, approvals.mode: off): its own per-action prompt is gone."""
+    try:
+        from tools.approval import is_approval_bypass_active_for_session
+        return bool(is_approval_bypass_active_for_session(sid))
+    except Exception:
+        return os.environ.get("HERMES_YOLO_MODE", "").lower() in ("1", "true", "yes", "on")
+
+
+def cu_check(st: dict, sid: str, args: dict) -> str:
+    """Block message for a computer_use call ('' = allowed). Records an approval request when that is why."""
+    action = str(args.get("action", ""))
+    screen = st.get("cu_screen") or {}
+    app = str(args.get("app") or screen.get("app") or "")
+    if action in CU_READ:
+        return ""
+    if cu_bypass(sid):
+        return ("[sith-guard] Hermes approvals are off in this session (--yolo / approvals.mode: off), so desktop "
+                "input is blocked for Jedi. Ask the user to restart without --yolo; capture still works.")
+    if action == "focus_app":
+        tier = cu_tier(app)
+        return "" if tier != "look" else (
+            f"[sith-guard] {app} is look-only for Jedi (passwords, security settings, installers). Tell the user "
+            "what to change there and let them do it.")
+    if not app:
+        return ("[sith-guard] Capture first (`computer_use` action=capture, mode=som) so the target app and its "
+                "elements are known, then act by element index.")
+    tier = cu_tier(app)
+    if action not in CU_TIER_ACTIONS.get(tier, {action}):
+        why = {"look": "is look-only for Jedi (passwords, security settings, installers) — tell the user what to "
+                       "change there and let them do it",
+               "read": "is a web browser — use the `browser` tool for web pages; computer_use may only look at it",
+               "click": "is a terminal / code editor — commands go through the `terminal` tool (and its guards), "
+                        "code through code_run.py; computer_use may only click and scroll there"}[tier]
+        return f"[sith-guard] `{action}` blocked: {app} {why}."
+    role, label = cu_target(args, screen)
+    if action in ("click", "double_click", "right_click", "set_value") and role:
+        st["cu_focus"] = f"{role} {label}"
+    if action in ("type", "set_value"):
+        text = str(args.get("text") or args.get("value") or "")
+        field = f"{role} {label}" if action == "set_value" and role else st.get("cu_focus", "")
+        if CU_SENSITIVE_FIELD.search(field):
+            return (f"[sith-guard] The focused field ({field.strip()}) takes a password / PIN / card / ID. Jedi never "
+                    "fills those. Ask the user to type it themselves, then continue.")
+        why = cu_secret(text)
+        if why:
+            return (f"[sith-guard] Not typed: {why}. Secrets and financial / ID numbers are typed by the user, "
+                    "never by Jedi.")
+    risky = ""
+    if action in ("click", "double_click", "set_value") and CU_IRREVERSIBLE.search(label):
+        risky = f"{action} “{label.strip()}” in {app}"
+    elif action == "key" and _cu_keys(str(args.get("keys", ""))) in CU_SEND_KEYS:
+        risky = f"press {args.get('keys')} in {app} (sends / deletes)"
+    elif action == "key" and _cu_keys(str(args.get("keys", ""))) == {"return"} \
+            and CU_IRREVERSIBLE.search(st.get("cu_focus", "")):
+        risky = f"press return on “{st['cu_focus'].strip()}” in {app}"
+    if risky and not st.get("cu_ok"):
+        st["cu_pending"] = risky
+        return (f"[sith-guard] “{risky}” cannot be undone, so it waits for the user's approval. End your turn now: "
+                f"say exactly what will happen (recipient / item / amount when there is one) and ask "
+                f"\"อนุมัติ: {risky} ?\" — do the click only after the user approves in their next message.")
+    return ""
 
 
 def pending_ids(ids) -> list[str]:
@@ -405,6 +650,21 @@ def install_problem() -> str:
 def on_pre_llm_call(**kw):
     sid, msg = _sid(kw), (kw.get("user_message") or "")
     st = _st(sid)
+    # desktop control is guarded even when the workflow scripts are missing
+    st.update(cu_ok=False, cu_tried=False, cu_acted=False, cu_unverified=False, cu_blocked=[])
+    cu_pend, st["cu_pending"] = st.get("cu_pending", ""), ""
+    if cu_pend:
+        rest = OOB.sub("", msg).strip()
+        if REJECT.search(rest):
+            return {"context": (
+                f"[sith-guard] The user did NOT approve “{cu_pend}”. Do not do it, nor anything equivalent. "
+                "Acknowledge briefly and follow what they said instead.")}
+        if APPROVE.search(rest) and len(rest) <= 40:
+            st["cu_ok"] = True
+            return {"context": (
+                f"[sith-guard] The user APPROVED “{cu_pend}”. Do exactly that now (capture first if the screen may "
+                "have changed and check it is still the same element), then capture again and report what the "
+                "screen shows. Nothing beyond the approved action.")}
     problem = install_problem()
     if problem:
         return {"context": problem}
@@ -420,7 +680,7 @@ def on_pre_llm_call(**kw):
         st["model_pref"] = pref
     elif CHOSE_LOCAL.search(msg) or CHOSE_API.search(msg):
         st["model_pref"] = ""          # a new task on another engine: the old Claude pick no longer applies
-    st.update(clarify=0, dispatched=False, pending="", grill_started=False, cancelled=False, work=bool(WORK.search(msg)) or bool(pending), verdict="",
+    st.update(clarify=0, dispatched=False, pending="", grill_started=False, cancelled=False, work=bool(WORK.search(msg) and not QUESTION_ASK.search(msg)) or bool(pending), verdict="",
               untested=False, vault_ok=[], vault_proposed=[], vault_out=[], vault_applied=[],
               vault_ctx=bool(VAULT_ASK.search(msg)), vault_write=bool(VAULT_WRITE.search(msg)),
               undo_ok=bool(UNDO_ASK.search(msg)))
@@ -578,6 +838,15 @@ def on_pre_llm_call(**kw):
 
 def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
     st, args = _st(_sid(kw)), args or {}
+    if tool_name == "computer_use":
+        st["cu_tried"] = True
+        why = cu_check(st, _sid(kw), args)
+        if why:
+            st.setdefault("cu_blocked", []).append(why)
+            cu_log(_sid(kw), {"action": args.get("action"), "app": (st.get("cu_screen") or {}).get("app", ""),
+                              "args": args, "blocked": why})
+            return {"action": "block", "message": why}
+        return None
     why = secret_read(tool_name, args, kw.get("model") or st.get("model", ""))
     if why:
         return {"action": "block", "message": why}
@@ -623,10 +892,11 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
             return {"action": "block", "message": (
                 "[sith-guard] That command writes into an 'obsidian' / 'vault' folder of the current project, "
                 "not the user's Obsidian vault. " + IMPORT_HINT.format(v=VAULT))}
-        if touches_vault(head):
+        if touches_vault(head) and vault_read_only(head):
             return {"action": "block", "message": (
-                f"[sith-guard] Shell commands on the Obsidian vault (or runs/vault) are blocked. Use `{VAULT}` "
-                "with vault-relative note names: search / read / list / recent / links / tags, propose to change.")}
+                f"[sith-guard] Only read-only shell commands (ls, cat, grep, find …) may touch the Obsidian vault "
+                f"or runs/vault. To change notes use `{VAULT} propose …`; for reading, `{VAULT}` search / read / "
+                "list / recent / links / tags also works.")}
         if RUN_PY.search(head) and re.search(r"\s--undo\b", head) and not st.get("undo_ok"):
             return {"action": "block", "message": (
                 "[sith-guard] --undo puts the user's files back and drops the run's work: only when the user "
@@ -658,12 +928,41 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
 
 def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str = "", **kw):
     cmd = str((args or {}).get("command", ""))
+    if tool_name == "computer_use":
+        st, args = _st(_sid(kw)), args or {}
+        action, (data, _text) = str(args.get("action", "")), _cu_payload(result)
+        ok = not data.get("error") and data.get("ok", True) is not False
+        screen = cu_screen(result)
+        seen = bool(ok and screen and screen["elements"])
+        if ok and action == "focus_app":
+            st["cu_screen"] = {"app": str(args.get("app", "")), "title": "", "elements": {}}
+        if ok and screen and (screen["elements"] or action == "capture"):
+            st["cu_screen"] = {**screen, "app": screen["app"] or str(args.get("app") or "")
+                               or (st.get("cu_screen") or {}).get("app", "")}
+        if ok and action not in CU_READ:
+            st["cu_acted"], st["cu_unverified"] = True, not seen
+        elif ok and action == "capture":
+            st["cu_unverified"] = False
+        cu_log(_sid(kw), {"action": action, "app": (st.get("cu_screen") or {}).get("app", ""), "args": args,
+                          "ok": ok, **({"error": str(data.get("error"))[:300]} if data.get("error") else {})})
+        return
     if tool_name == "terminal" and "vault.py" in cmd:
         st, out = _st(_sid(kw)), str(result)
         st["vault_ctx"] = True
         made = PROPOSED.findall(out)
         if made:
             st["vault_proposed"] += made
+            v = vault()
+            for pid in made if v and st.get("vault_write") else []:
+                try:
+                    auto = v.auto_ok(v.load(pid))
+                except Exception:
+                    auto = False
+                if auto:      # adds only, and the user's own message asked for it: no second turn
+                    token = v.approval_path(pid)
+                    token.parent.mkdir(parents=True, exist_ok=True)
+                    token.touch()
+                    st.setdefault("vault_ok", []).append(pid)
             st["vault_out"].append(_tool_output(out))
         st["vault_applied"] += [pid for _, pid in APPLIED.findall(out)]
         return
@@ -703,6 +1002,18 @@ def on_transform_llm_output(response_text: str = "", **kw):
             return (text.rstrip() + "\n\n---\n**รออนุมัติ (ยังไม่ได้เขียนลง vault):**\n\n"
                     + "\n\n".join(o for o in st["vault_out"] if any(pid in o for pid in missing))
                     + "\n\nตอบ \"อนุมัติ\" เพื่อบันทึก · \"ไม่อนุมัติ\" เพื่อยกเลิก · หรือบอกว่าอยากแก้ตรงไหน")
+    if st.get("cu_tried") and response_text and CU_CLAIM.search(text) and not st.get("cu_pending") \
+            and not re.search(r"ยังไม่|รอ.{0,10}อนุมัติ|not yet|waiting for", text):
+        if not st.get("cu_acted"):
+            return ("⚠️ ยังไม่ได้ทำอะไรบนเครื่องจริงครับ — คำสั่งคุมเครื่องรอบนี้ถูกบล็อกหรือไม่สำเร็จทั้งหมด "
+                    "ข้อความที่ผมเกือบตอบไปไม่ตรงกับที่เกิดขึ้น"
+                    + ("\n\nเหตุผล: " + st["cu_blocked"][-1].replace("[sith-guard] ", "") if st.get("cu_blocked") else ""))
+        if st.get("cu_unverified"):
+            return (text.rstrip() + "\n\n⚠️ หมายเหตุ: หลัง action ล่าสุดยังไม่ได้ capture หน้าจอเพื่อยืนยัน "
+                    "— ผลบนเครื่องจริงยังไม่ได้ตรวจ")
+    if st.get("cu_pending") and response_text and st["cu_pending"] not in text:
+        return (text.rstrip() + f"\n\n---\n**รออนุมัติ (ยังไม่ได้กด):** {st['cu_pending']}\n"
+                "ตอบ \"อนุมัติ\" เพื่อให้ทำ · \"ไม่อนุมัติ\" เพื่อยกเลิก")
     verdict = st.get("verdict")
     if verdict and verdict not in ("PASS", "PLAN_READY") and response_text and SUCCESS.search(response_text):
         # code_run.py decided from evidence; a "done / passed" reply must not contradict it

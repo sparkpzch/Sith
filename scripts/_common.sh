@@ -30,7 +30,7 @@ fi
 # from anywhere else, every dispatch would point at a folder that does not exist.
 require_home_root() {
   if [[ "$ROOT" != "$HOME/Downloads/_Work/Sith" ]]; then
-    echo "✗ this folder is $ROOT, but Jedi's persona, skills and worker prompts call ~/Downloads/_Work/Sith/scripts/…" >&2
+    echo "✗ this folder is $ROOT, but Sith's persona, skills and worker prompts call ~/Downloads/_Work/Sith/scripts/…" >&2
     echo "  move it to ~/Downloads/_Work/Sith, then run this script again" >&2
     exit 1
   fi

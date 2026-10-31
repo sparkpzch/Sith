@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -762,6 +763,20 @@ class JediGuard(unittest.TestCase):
         self.assertIsNone(self.g.on_transform_llm_output(
             response_text="ข้อมูลถูกส่งไปยังฟังก์ชัน count แล้วพิมพ์ผล", session_id="s"))
 
+    def test_capability_list_is_not_a_dispatch_claim(self):
+        intro = ("งานหลักที่ผมทำได้ครับ:\n💻 สร้าง/แก้โค้ด — ส่งทีมโค้ดทำ (Claude/local/API) พร้อมตรวจสอบอัตโนมัติ\n"
+                 "🎨 Blender — สร้าง/แก้ 3D scene (ทำเอง หรือส่ง Claude)")
+        for ask in ("ทำไรได้บ้าง", "สร้างเกมได้มั้ย", "what can you do?"):
+            self.turn(ask)
+            self.assertIsNone(self.g.on_transform_llm_output(response_text=intro, session_id="s"), ask)
+        self.assertNotIn("context", self.turn("ขอบคุณครับ") or {})    # no phantom task carried over
+        # even inside a real work turn, a description of the route is not a claim; saying it happened is
+        self.turn("สร้างสคริปต์นับคำ")
+        self.assertIsNone(self.g.on_transform_llm_output(
+            response_text="งานแบบนี้ผมส่งทีมโค้ดทำได้ครับ เลือก (a) local หรือ (b) Claude", session_id="s"))
+        for claim in ("ส่งงานให้ทีมแล้วครับ", "กำลังส่งงานให้ Claude ครับ", "dispatched to the team"):
+            self.assertIn("ยังไม่ได้ส่งงานจริง", self.g.on_transform_llm_output(response_text=claim, session_id="s"))
+
     def test_success_claim_must_match_the_wrapper_verdict(self):
         self.turn("ใช้ Claude แก้บั๊กใน /x/median.py")
         self.g.on_post_tool_call(tool_name="terminal", session_id="s",
@@ -993,6 +1008,165 @@ class JediGuard(unittest.TestCase):
         block = self.g.on_pre_tool_call(tool_name="terminal", session_id="s",
                                         args={"command": "cd /x && claude -p 'fix' --model opus"})
         self.assertEqual(block["action"], "block")
+
+    def vault_setup(self, approval="auto"):
+        """A copy of the fixture vault; vault.py (here and inside the guard) points at it."""
+        tmp = Path(tempfile.mkdtemp()).resolve()       # /var → /private/var: the guard matches resolved paths
+        shutil.copytree(SCRIPTS.parent / "evals" / "fixtures" / "vault", tmp / "vault")
+        for k, v in {"OBSIDIAN_VAULT_PATH": str(tmp / "vault"), "VAULT_STATE": str(tmp / "state"),
+                     "VAULT_APPROVAL": approval, "VAULT_PRIVATE": "Private"}.items():
+            self.addCleanup(os.environ.pop, k, None) if k not in os.environ else None
+            os.environ[k] = v
+        (tmp / "vault" / "Private").mkdir()
+        (tmp / "vault" / "Private" / "diary.md").write_text("secret")
+        return tmp / "vault"
+
+    def vault_cmd(self, *args, stdin=""):
+        """Run vault.py the way Jedi does, passing its output through the guard's post hook."""
+        import shlex
+        cmd = "~/Downloads/_Work/Sith/scripts/vault.py " + " ".join(map(shlex.quote, args))
+        block = self.g.on_pre_tool_call(tool_name="terminal", args={"command": cmd}, session_id="s")
+        if block and block.get("action") == "block":
+            return block["message"]
+        out = subprocess.run([str(SCRIPTS / "vault.py"), *args], input=stdin, capture_output=True, text=True)
+        text = out.stdout + out.stderr
+        self.g.on_post_tool_call(tool_name="terminal", args={"command": cmd}, session_id="s",
+                                 result=json.dumps({"output": text}))
+        return text
+
+    def proposed_id(self, out):
+        return re.search(r"vault proposal (v-[0-9a-f]{6})", out).group(1)
+
+    def test_vault_adding_a_note_the_user_asked_for_needs_no_second_turn(self):
+        vault = self.vault_setup()
+        self.turn("จดลง Obsidian หน่อยว่า Godot export เป็น Android ได้ ต้องติดตั้ง Android SDK ก่อน")
+        out = self.vault_cmd("propose", "append", "--note", "Godot Notes", stdin="export Android ได้\n")
+        self.assertIn("run `vault.py apply", out)
+        self.assertIn("APPLIED", self.vault_cmd("apply", self.proposed_id(out)))
+        self.assertIn("Android", (vault / "Godot Notes.md").read_text())
+        self.assertIsNone(self.g.on_transform_llm_output(response_text="บันทึกลง Obsidian แล้วครับ", session_id="s"))
+        # a question about the notes is not a request to write: the same append waits for อนุมัติ
+        self.turn("ในโน้ต Obsidian ของผม Godot ใช้ภาษาอะไรนะ")
+        out = self.vault_cmd("propose", "append", "--note", "Godot Notes", stdin="GDScript\n")
+        self.assertIn("not approved", self.vault_cmd("apply", self.proposed_id(out)))
+
+    def test_vault_edits_and_deletes_still_wait_for_approval(self):
+        self.vault_setup()
+        self.turn("แก้โน้ต Godot Notes ใน Obsidian ให้บอกว่า export เป็น Web ได้")
+        out = self.vault_cmd("propose", "edit", "--note", "Godot Notes", "--find", "export เป็น HTML5 ได้",
+                             stdin="export เป็น Web ได้")
+        pid = self.proposed_id(out)
+        self.assertIn("ask: อนุมัติ", out)
+        self.assertIn("not approved", self.vault_cmd("apply", pid))
+        history = [{"role": "assistant", "content": f"```diff …```\nอนุมัติ {pid} ไหมครับ"}]
+        self.g.on_pre_llm_call(session_id="s", user_message="อนุมัติ", conversation_history=history)
+        self.assertIn("APPLIED", self.vault_cmd("apply", pid))
+
+    def test_vault_approval_always_keeps_the_old_two_turns(self):
+        self.vault_setup(approval="always")
+        self.turn("สร้างโน้ตใหม่ใน Obsidian ชื่อ Android Export")
+        out = self.vault_cmd("propose", "create", "--note", "Android Export", stdin="SDK ก่อน\n")
+        self.assertIn("not approved", self.vault_cmd("apply", self.proposed_id(out)))
+
+    def test_vault_read_only_shell_is_allowed(self):
+        vault = self.vault_setup()
+        self.turn("ไฟล์ใน Obsidian มีอะไรบ้าง")
+        look = lambda cmd: self.g.on_pre_tool_call(tool_name="terminal", args={"command": cmd}, session_id="s")
+        self.assertIsNone(look(f'ls -la "{vault}"'))
+        self.assertIsNone(look(f'cd ~/Downloads/_Work/Sith/scripts && ./vault.py pending && ls "{vault}"'))
+        self.assertIsNone(look(f'grep -rn Godot "{vault}" | head -5'))
+        for cmd in (f'rm "{vault}/Ideas.md"', f'echo x > "{vault}/Ideas.md"', f'cat "{vault}/Private/diary.md"',
+                    f'find "{vault}" -name "*.md" -delete', f'ls "{vault}/.obsidian"'):
+            self.assertEqual(look(cmd)["action"], "block", cmd)
+
+    # ---- computer use
+    def cu(self, **args):
+        return self.g.on_pre_tool_call(tool_name="computer_use", args=args, session_id="s")
+
+    def see(self, app, *elements, action="capture", result=None):
+        """A capture of `app` with elements (role, label) numbered from 1, as computer_use returns it."""
+        payload = result or json.dumps({"mode": "som", "app": app, "window_title": "w", "elements": [
+            {"index": i, "role": r, "label": l, "bounds": [10 * i, 10, 8, 8], "app": app}
+            for i, (r, l) in enumerate(elements, 1)]})
+        self.g.on_post_tool_call(tool_name="computer_use", args={"action": action}, result=payload, session_id="s")
+
+    def cu_setup(self):
+        import tempfile
+        self.g.DESKTOP_LOG = Path(tempfile.mkdtemp())
+        self.g.cu_bypass = lambda sid: False
+        self.turn("เปิด Notes แล้วพิมพ์ shopping list ให้หน่อย")
+
+    def test_computer_use_looks_before_acting_and_by_tier(self):
+        self.cu_setup()
+        self.assertIsNone(self.cu(action="capture", mode="som"))
+        self.assertIn("Capture first", self.cu(action="click", element=1)["message"])
+        self.see("Notes", ("AXTextArea", "body"), ("AXButton", "New Note"))
+        self.assertIsNone(self.cu(action="click", element=2))
+        self.assertIsNone(self.cu(action="type", text="milk, eggs"))
+        self.see("Google Chrome", ("AXLink", "Docs"))
+        self.assertIn("`browser` tool", self.cu(action="click", element=1)["message"])
+        self.assertIsNone(self.cu(action="scroll", direction="down"))
+        self.see("Terminal", ("AXTextArea", "shell"))
+        self.assertIsNone(self.cu(action="click", element=1))
+        self.assertIn("`terminal` tool", self.cu(action="type", text="rm -rf build")["message"])
+        self.see("System Settings", ("AXCheckBox", "FileVault"))
+        self.assertIn("look-only", self.cu(action="click", element=1)["message"])
+        self.assertIn("look-only", self.cu(action="focus_app", app="1Password 8")["message"])
+        log = (self.g.DESKTOP_LOG / next(self.g.DESKTOP_LOG.iterdir()).name).read_text()
+        self.assertIn('"blocked"', log)
+        self.assertNotIn("rm -rf build", log)        # typed text is redacted in the audit log
+        self.g.cu_bypass = lambda sid: True
+        self.see("Notes", ("AXButton", "New Note"))
+        self.assertIn("--yolo", self.cu(action="click", element=1)["message"])
+
+    def test_computer_use_never_types_secrets_or_into_password_fields(self):
+        self.cu_setup()
+        self.see("Mail", ("AXSecureTextField", "Password"), ("AXTextArea", "body"))
+        self.assertIsNone(self.cu(action="click", element=1))
+        self.assertIn("password", self.cu(action="type", text="hunter2")["message"])
+        self.assertIsNone(self.cu(action="click", element=2))
+        self.assertIn("API key", self.cu(action="type", text="key: sk-ant-api03-abcdefghijklmnopqrstu")["message"])
+        self.assertIn("card number", self.cu(action="type", text="4111 1111 1111 1111")["message"])
+        self.assertIn("ID number", self.cu(action="type", text="1103700012345")["message"])
+        self.assertIsNone(self.cu(action="type", text="ประชุมวันที่ 12/11/2026 เวลา 10:00"))
+
+    def test_computer_use_send_waits_for_the_users_approval(self):
+        self.cu_setup()
+        self.see("Mail", ("AXButton", "Send"), ("AXButton", "Bold"))
+        self.assertIsNone(self.cu(action="click", element=2))
+        block = self.cu(action="click", element=1)
+        self.assertIn("approval", block["message"])
+        self.assertTrue(self.g.CU_IRREVERSIBLE.search("ส่งอีเมล"))
+        self.assertIn("approval", self.cu(action="click", coordinate=[14, 14])["message"])   # same button by pixel
+        self.assertIn("approval", self.cu(action="key", keys="cmd+return")["message"])
+        out = self.g.on_transform_llm_output(response_text="เขียนอีเมลไว้ให้แล้วครับ รอคุณดูก่อน", session_id="s")
+        self.assertIn("รออนุมัติ", out)
+        self.assertIn("APPROVED", self.turn("อนุมัติ")["context"])
+        self.assertIsNone(self.cu(action="click", element=1))
+        self.turn("เขียนอีกฉบับ")                          # approval is for that one turn only
+        self.assertIn("approval", self.cu(action="click", element=1)["message"])
+        self.assertIn("NOT approve", self.turn("ไม่อนุมัติ ยังไม่ต้องส่ง")["context"])
+
+    def test_computer_use_claims_must_match_what_ran(self):
+        self.cu_setup()
+        self.cu(action="click", element=1)                 # blocked: nothing captured yet
+        out = self.g.on_transform_llm_output(response_text="กดปุ่มให้เรียบร้อยแล้วครับ", session_id="s")
+        self.assertIn("ยังไม่ได้ทำอะไรบนเครื่องจริง", out)
+        self.see("Notes", ("AXButton", "New Note"))
+        self.assertIsNone(self.cu(action="click", element=1))
+        self.see("Notes", action="click", result=json.dumps({"ok": True, "action": "click", "verdict": "done"}))
+        out = self.g.on_transform_llm_output(response_text="สร้างโน้ตใหม่เรียบร้อยแล้วครับ", session_id="s")
+        self.assertIn("ยังไม่ได้ capture", out)
+        self.see("Notes", ("AXTextArea", "New Note"))
+        self.assertIsNone(self.g.on_transform_llm_output(response_text="สร้างโน้ตใหม่เรียบร้อยแล้วครับ",
+                                                         session_id="s"))
+        # an action whose result carries the follow-up capture (capture_after) is verified by itself
+        self.turn("กด New Note อีกที")
+        self.cu(action="click", element=1)
+        envelope = {"_multimodal": True, "content": [{"type": "text", "text": '{"ok": true}\n\n  #1 AXButton '
+                                                                               "'New Note' @ (10, 10, 8, 8)"}]}
+        self.see("Notes", action="click", result=envelope)
+        self.assertIsNone(self.g.on_transform_llm_output(response_text="กดแล้วครับ", session_id="s"))
 
 
 FAKE_CLAUDE2 = textwrap.dedent("""\

@@ -12,7 +12,11 @@ Reading
 
 Changing — always two steps. `propose` writes nothing to the vault: it stages the change and
 prints a diff with an id. The vault changes only on `apply <id>`, and `apply` needs an approval
-token that sith-guard grants only when the user's own message approves that id.
+token from sith-guard:
+  - additive changes (create, append, daily, import --keep) with VAULT_APPROVAL=auto (default): granted
+    in the same turn when the user's own message asked to write it — no second "อนุมัติ" turn
+  - everything that changes or removes existing text (edit, delete, import that moves, undo), or every
+    change with VAULT_APPROVAL=always: granted only when the user's next message approves that id
     vault.py propose create --note "Folder/Title" [--tags a,b] <<'NOTE' … NOTE
     vault.py propose append --note <note> [--heading "## Section"] <<'NOTE' … NOTE
     vault.py propose edit   --note <note> --find "exact old text" <<'NOTE' <new text> NOTE
@@ -66,6 +70,7 @@ MAX_CHANGE = 20_000          # characters of new text per proposal
 MAX_IMPORT = 200_000         # characters in one imported file
 TEXT_SUFFIXES = {".md", ".markdown", ".txt", ""}
 ID_RE = re.compile(r"\bv-[0-9a-f]{6}\b")
+ADDITIVE = {"create", "append", "daily"}   # nothing the user wrote is changed or removed
 
 SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|"
@@ -114,6 +119,12 @@ def state_dir() -> Path:
 
 def private_folders() -> list[str]:
     return [f.strip().strip("/") for f in setting("VAULT_PRIVATE").split(",") if f.strip()]
+
+
+def auto_ok(p: dict) -> bool:
+    """May sith-guard approve this proposal in the turn the user asked for it (VAULT_APPROVAL=auto)?"""
+    additive = p.get("op") in ADDITIVE or (p.get("op") == "import" and not p.get("move"))
+    return additive and setting("VAULT_APPROVAL", "auto").strip().lower() != "always"
 
 
 def inbox() -> str:
@@ -568,8 +579,12 @@ def print_proposal(p: dict) -> None:
         print(f"⚠ {w}")
     diff = p["diff"]
     print("```diff\n" + (diff if len(diff) < 6000 else diff[:6000] + "\n… (diff truncated)\n") + "```")
-    print(f"Show the user this diff and ask: อนุมัติ {p['id']} / ไม่อนุมัติ (or what to change). "
-          "Do not apply in this turn.")
+    if auto_ok(p):
+        print(f"Adds only. If the user's current message asked for this change, run `vault.py apply {p['id']}` "
+              f"now and report APPLIED (undo possible). Otherwise show the diff and ask: อนุมัติ {p['id']} ?")
+    else:
+        print(f"Changes or removes existing text: show the user this diff and ask: อนุมัติ {p['id']} / "
+              "ไม่อนุมัติ (or what to change). Do not apply in this turn.")
 
 
 def cmd_pending(_root: Path, _a) -> int:
