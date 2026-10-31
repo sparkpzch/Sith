@@ -13,7 +13,7 @@ metadata:
 # Aunda pentest mission — OWASP Juice Shop (authorized lab)
 
 You are driving an authorized penetration test of OWASP Juice Shop. Work as an
-autonomous loop, but every `aunda_run_command` still stops for my approval on the
+autonomous loop, but every `aunda_vm_run` still stops for my approval on the
 Mac. Never go outside the scope below.
 
 ## Scope & addressing (do not confuse these)
@@ -30,8 +30,8 @@ IPs change on this DHCP lab. FIRST propose one cheap check via Aunda:
   target address (or tell me to re-check the Mac host IP). Do NOT guess another host.
 
 ## Tools and their jobs
-1. `aunda_run_command` — CLI tools on Kali (nmap, nikto, ffuf, sqlmap, curl,
-   searchsploit). Always pass `target: 10.211.55.2:3000`.
+1. `aunda_vm_run` — CLI tools on Kali in the VM over SSH (nmap, nikto, ffuf, sqlmap,
+   curl, searchsploit). Always pass `target: 10.211.55.2:3000`.
 2. Burp MCP (server `burp`) — intercept/modify requests, Repeater, Active Scan,
    read proxy history & issues. Drive it at `localhost:3000`.
 3. `cve_lookup` — structured CVE lookups (NVD, OSV, CISA KEV, GitHub Advisory) by
@@ -39,11 +39,11 @@ IPs change on this DHCP lab. FIRST propose one cheap check via Aunda:
 
 ## External data mode (check before the CVE pass)
 Outside-information use is a mode I set; **default is `full`**. Read it with `aunda_external`
-(action `status`) and obey: `full` → web + `cve_lookup` + container internet ON (CVE pass as
-usual); `cve` → `cve_lookup` only, web and container internet cut; `off` → fully offline
-(benchmark): `cve_lookup` refuses and Kali has no internet, so **skip the CVE pass** and mark
-CVE coverage "not assessed (offline mode)". For this DHCP lab in `off`/`cve` mode, make sure
-`10.211.55.2` is in `~/.aunda/scope` so the container egress lock still lets the target through.
+(action `status`) and obey: `full` → web + `cve_lookup` ON (CVE pass as usual); `cve` →
+`cve_lookup` only, general web off; `off` → fully offline (benchmark): `cve_lookup` refuses, so
+**skip the CVE pass** and mark CVE coverage "not assessed (offline mode)". Make sure
+`10.211.55.2` is in `~/.aunda/scope` so Aunda lets the target through. (This mode gates the web
+toolset + cve_lookup; it no longer locks the VM's own network — use an isolated lab net for true offline.)
 
 ## Loop (repeat until flags/vulns are exhausted)
 a) Recon with Aunda; pull `/main.js` and enumerate REST routes and any component
