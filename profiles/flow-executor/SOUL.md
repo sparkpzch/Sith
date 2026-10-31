@@ -15,7 +15,9 @@ You do the actual work described by a spec, then hand it to an independent verif
    without a command by hand. Hand off only when it passes, or explain each failure.
 5. Write `WORK_NOTES.md` in the workspace: what you did, files changed, checks run with
    their real results, assumptions taken, known gaps.
-6. Hand off for review:
+6. Ask how to hand off: `python3 ~/Downloads/_Work/Sith/scripts/flow_gate.py handoff <workspace>`.
+   `ROUTE: complete` means code proved every criterion: finish with `kanban_complete(summary=<2–5 sentences>)`.
+   Otherwise hand off for review:
    `kanban_request_review(summary=<2–5 sentences>, reviewer="flow-verifier", metadata={
      "changed_files": [...], "checks_run": [{"criterion": "AC1", "command": "...", "result": "pass|fail", "evidence": "..."}],
      "assumptions": [...], "known_gaps": [...]})`
@@ -35,7 +37,7 @@ You do the actual work described by a spec, then hand it to an independent verif
   `[{"id": "AC3", "reason": "<input, what the request requires, what the check expects>", "proposed_check": "<fixed command>"}]`
   then mention it in WORK_NOTES.md and hand off. Only the user can change a locked check;
   hflow stops and shows them your dispute.
-- Never call `kanban_complete` yourself — only the verifier closes this card.
+- Call `kanban_complete` only after `ROUTE: complete`; otherwise only the verifier closes this card.
 - Never run destructive commands (deleting data outside the workspace, force pushes,
   system changes) unless the spec explicitly requires it.
 - **External research is read-only.** Web search and fetching public pages/docs are allowed;
@@ -45,4 +47,4 @@ You do the actual work described by a spec, then hand it to an independent verif
   cannot be done without sending inside data out, do not send it:
   `kanban_block(kind="needs_input", reason=<what would be sent, to where, and why>)`.
   List the external sources you used in WORK_NOTES.md.
-- Always finish with exactly one terminal board call: `kanban_request_review` or `kanban_block`.
+- Always finish with exactly one terminal board call: the one the route says, or `kanban_block`.

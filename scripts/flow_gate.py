@@ -13,6 +13,7 @@ outside the run directory and temp dirs, a time limit, and a deny-list in front.
     python3 flow_gate.py lint <run_dir>           # checks.json defects, before anything is locked (expander)
     python3 flow_gate.py check <run_dir>          # run the locked checks now (workers' self-check)
     python3 flow_gate.py gate <run_dir>           # final-gate verdict as JSON (no side effects on the board)
+    python3 flow_gate.py handoff <run_dir>        # how the executor hands off: ROUTE: complete | review
     python3 flow_gate.py run-cmd <dir> -- <cmd>   # one sandboxed command (used by claude_run.py)
 Standard library only.
 """
@@ -601,11 +602,69 @@ def final_gate(run_dir: Path, label: str = "final", verdicts: dict[str, str] | N
     return gate
 
 
+def fast_path_enabled() -> bool:
+    """FAST_PATH=1 in models.env (or the environment): code-proven work skips the LLM verifier and summarizer."""
+    value = os.environ.get("FAST_PATH")
+    if value is None:
+        env = Path(__file__).resolve().parent.parent / "config" / "models.env"
+        found = re.findall(r"^FAST_PATH=(.*)$", env.read_text(encoding="utf-8"), re.M) if env.exists() else []
+        value = found[-1] if found else ""
+    return value.strip() == "1"
+
+
+def handoff_route(run_dir: Path) -> tuple[str, str]:
+    """('complete', why) only when code alone proves every criterion right now; else ('review', why).
+    Decided at the hand-off from a fresh run, so nothing races the dispatcher. The final gate still
+    re-runs the checks after a 'complete', and it fails a run with a criterion nobody reviewed."""
+    if not fast_path_enabled():
+        return "review", "fast path is off"
+    lock = locked(run_dir)
+    if lock is None or lock.get("error"):
+        return "review", "no usable locked checks"
+    if lock.get("warnings"):
+        return "review", "locked checks have warnings"
+    if disputes(run_dir):
+        return "review", "disputes.json has entries"
+    summary = run_checks(run_dir, "handoff")
+    by_hand = [r["id"] for r in summary["results"] if r["result"] in BY_HAND]
+    if by_hand:
+        return "review", f"needs a human-style review: {', '.join(by_hand)}"
+    if summary["failing"] or not summary["automated"]:
+        return "review", f"checks {summary['passed']}/{summary['automated']} pass"
+    return "complete", f"checks {summary['passed']}/{summary['automated']} pass"
+
+
+def write_fast_report(run_dir: Path, gate: dict) -> str:
+    """REPORT.md from the evidence alone, in the summarizer's structure. Returns the text."""
+    def read(name: str) -> str:
+        path = run_dir / name
+        return path.read_text(encoding="utf-8", errors="replace").strip() if path.exists() else ""
+    request = read("REQUEST.md")
+    evidence = json.loads((run_dir / gate["evidence"]).read_text(encoding="utf-8"))
+    title = next((line for line in request.splitlines() if line.strip()), "Hermes Flow run")[:80]
+    files = "\n".join(f"- `{f.relative_to(run_dir)}`" for f in sorted(work_files(run_dir))) or "- (none)"
+    rows = "\n".join(f"- {r['id']} ✓ tested: {r['criterion']}" for r in evidence["results"])
+    text = (f"# {title}\n\n"
+            f"## TL;DR\nEvidence gate {gate['verdict']}, {gate['checks']} checks. Every criterion was tested by "
+            "hflow's locked checks; no LLM verifier or summarizer ran (fast path).\n\n"
+            f"## Deliverables\n{files}\n\n"
+            f"## What was done\n{read('WORK_NOTES.md') or '(no WORK_NOTES.md)'}\n\n"
+            f"## Verification\nFrom `{gate['evidence']}`:\n{rows}\n\n"
+            "## Limitations & next steps\nProven only as far as the locked checks reach: nobody reviewed "
+            "anything they do not cover.\n")
+    (run_dir / "REPORT.md").write_text(text, encoding="utf-8")
+    return text
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] == "lint":
         problems = lint_report(Path(argv[1]).resolve())
         print("\n".join(f"✗ {p}" for p in problems) if problems else "✓ checks.json: no defects found")
         return 1 if problems else 0
+    if len(argv) >= 2 and argv[0] == "handoff":
+        route, why = handoff_route(Path(argv[1]).resolve())
+        print(f"ROUTE: {route} ({why})")
+        return 0
     if len(argv) >= 2 and argv[0] in ("check", "gate"):
         run_dir = Path(argv[1]).resolve()
         if argv[0] == "check":
