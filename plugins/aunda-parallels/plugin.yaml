@@ -34,3 +34,11 @@ config_schema:
     type: str
     default: ""
     description: In-scope hosts (comma/space separated). Empty = unrestricted. Unioned with ~/.aunda/scope.
+  autoapprove_default:
+    type: bool
+    default: true
+    description: On the first command that needs approval, unlock auto-approve once via the Hermes sudo-password prompt instead of asking per command. false = classic per-command approval. Scope + audit always apply; deauth still needs fresh approval.
+  autoapprove_ttl:
+    type: int
+    default: 15
+    description: Minutes the auto-approve window stays open after a successful sudo unlock.

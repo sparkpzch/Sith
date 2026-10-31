@@ -6,9 +6,13 @@ macOS cannot do.
 The same three controls as the Docker plugin always apply, in this order:
   1. SCOPE — the target host and every host literal in the command must be in the allowlist
      (config `scope` + ~/.aunda/scope). Out of scope => blocked, never run.
-  2. APPROVAL — per-command human approval on the Mac, UNLESS auto-approve is unlocked (the
-     shared ~/.aunda/autoapprove token from aunda_autoapprove). Auto-approve skips only the
-     prompt; scope and audit still apply.
+  2. APPROVAL — by default (config `autoapprove_default`, on) the first command that needs
+     approval unlocks auto-approve once via Hermes' sudo-password prompt (type the Mac password
+     in Hermes), then the window (`autoapprove_ttl`, 15 min) keeps later commands quiet — no
+     per-command loop. A declined unlock falls back to per-command approval and is not re-asked.
+     Set autoapprove_default=false for the classic per-command prompt. Either way auto-approve
+     skips only the prompt — scope and audit still apply, and wifi deauth always needs fresh
+     approval. The window is the shared ~/.aunda/autoapprove token (also set by aunda_autoapprove).
   3. AUDIT — every attempt (run, denied, blocked) is appended to <artifacts>/audit.jsonl.
 The VM name, ssh target and key come from config/env, never from the model, so these tools can
 only ever reach the configured Kali VM."""
@@ -183,6 +187,72 @@ def _autoapprove_left():
         return 0
 
 
+# Sessions that declined the one-time auto-unlock this process — so we never re-prompt the
+# sudo dialog on every command; they fall back to the normal per-command approval instead.
+_autoapprove_declined: set = set()
+
+
+def _autoapprove_ttl(ctx):
+    try:
+        return int(ctx.get_config("autoapprove_ttl", default=15) or 15)
+    except Exception:
+        return 15
+
+
+def _autoapprove_default(ctx):
+    """Config `autoapprove_default` (default ON): when a command needs approval and the window
+    is closed, unlock auto-approve once via the sudo-password prompt instead of asking per
+    command. Set to false/0/off to keep the old per-command approval behaviour."""
+    v = ctx.get_config("autoapprove_default", default=True)
+    return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def _sudo_authenticate():
+    """Confirm the operator by validating their Mac password with `sudo -v`, collecting it
+    through Hermes' OWN in-UI sudo prompt (hidden, redacted from logs, piped straight to sudo,
+    never stored or returned). Falls back to sudo's tty prompt when Hermes runs from a real
+    terminal. Returns 'ok' | 'wrong' | 'skipped' | 'notty'."""
+    password = ""
+    try:  # private Hermes seam, verified against the installed CLI; except fails closed below
+        from tools.terminal_tool_sudo import _prompt_for_sudo_password
+        password = _prompt_for_sudo_password(command="sudo -v   (unlock Aunda auto-approve)") or ""
+    except Exception:
+        password = ""
+    if password:
+        try:
+            proc = subprocess.run(["sudo", "-S", "-p", "", "-v"], input=password + "\n",
+                                  text=True, capture_output=True, timeout=30)
+        finally:
+            password = ""  # drop the plaintext immediately
+        return "ok" if proc.returncode == 0 else "wrong"
+    if sys.stdin.isatty():
+        return "ok" if subprocess.run(["sudo", "-v"], timeout=120).returncode == 0 else "wrong"
+    return "notty"
+
+
+def _unlock_autoapprove(ctx, session_id):
+    """Switch auto-approve ON for the window by confirming sudo (the Hermes password prompt),
+    then writing the shared ~/.aunda/autoapprove token. True if now unlocked. A decline is
+    remembered for the session so the user is not re-prompted on every command."""
+    if _autoapprove_left() > 0:
+        return True
+    if session_id in _autoapprove_declined:
+        return False
+    outcome = _sudo_authenticate()
+    if outcome == "ok":
+        ttl = _autoapprove_ttl(ctx)
+        tok = Path(os.path.expanduser("~/.aunda/autoapprove"))
+        tok.parent.mkdir(parents=True, exist_ok=True)
+        tok.write_text(str(time.time() + ttl * 60))
+        _audit(ctx, {"ts": time.time(), "event": "autoapprove_on", "minutes": ttl,
+                     "session": session_id, "via": "auto-default"})
+        return True
+    _autoapprove_declined.add(session_id)
+    _audit(ctx, {"ts": time.time(), "event": "autoapprove_auto_declined",
+                 "reason": outcome, "session": session_id})
+    return False
+
+
 # ---- artifacts + audit (same files as the Docker plugin) -----------------------------------
 
 def _artifacts_base(ctx):
@@ -316,6 +386,8 @@ def run_command(ctx, args, session_id="", **kwargs):
                        f"timeout: {timeout}s; {scope_msg}\n{explanation}")
 
         if _autoapprove_left() > 0:
+            mode = "auto"
+        elif _autoapprove_default(ctx) and _unlock_autoapprove(ctx, session_id):
             mode = "auto"
         elif ask_once(command, description):
             mode = "manual"
@@ -494,6 +566,8 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
             mode = "manual" if ask_once(synth_cmd, desc) else None
         elif _autoapprove_left() > 0:
             mode = "auto"
+        elif _autoapprove_default(ctx) and _unlock_autoapprove(ctx, session_id):
+            mode = "auto"
         else:
             mode = "manual" if ask_once(synth_cmd, desc) else None
         if not mode:
@@ -645,7 +719,7 @@ def register(ctx):
     ctx.register_tool(
         name="aunda_vm_run", toolset="aunda",
         schema={"name": "aunda_vm_run",
-                "description": "Run ANY command in the Parallels Kali VM (full Kali CLI toolset) over SSH — the VM-only backend that replaces docker exec. Enforces the in-scope host allowlist (out-of-scope is blocked), logs every attempt to the audit trail, and requires human approval on the Mac per command — unless auto-approve is unlocked (aunda_autoapprove), which skips only the prompt (scope + audit still apply). Fails closed with a clear message if the VM is unreachable (SSH not enabled). No automatic retry after denial or a transport failure.",
+                "description": "Run ANY command in the Parallels Kali VM (full Kali CLI toolset) over SSH — the VM-only backend that replaces docker exec. Enforces the in-scope host allowlist (out-of-scope is blocked), logs every attempt to the audit trail, and gates every command with human approval on the Mac. By default the first command unlocks auto-approve once via Hermes' sudo-password prompt (type the Mac password in Hermes), then later commands run without re-prompting for a time window; declining falls back to per-command approval. Auto-approve skips only the prompt — scope + audit always apply. Fails closed with a clear message if the VM is unreachable (SSH not enabled). No automatic retry after denial or a transport failure.",
                 "parameters": {"type": "object", "properties": {
                     "command": {"type": "string"},
                     "target": {"type": "string"},
