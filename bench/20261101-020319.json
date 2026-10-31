@@ -1,0 +1,30 @@
+[
+  {
+    "preset": "TENIXE",
+    "model": "nemotron-3-ultra",
+    "provider": "custom",
+    "local": false,
+    "test": "short",
+    "runs": 3,
+    "ttft": 2.519,
+    "gen_tps": 26.632,
+    "pp_tps": 12.309,
+    "total": 12.005,
+    "in_tokens": 31,
+    "out_tokens": 256
+  },
+  {
+    "preset": "TENIXE",
+    "model": "nemotron-3-ultra",
+    "provider": "custom",
+    "local": false,
+    "test": "long",
+    "runs": 3,
+    "ttft": 2.923,
+    "gen_tps": 21.635,
+    "pp_tps": 2129.728,
+    "total": 5.674,
+    "in_tokens": 6225,
+    "out_tokens": 64
+  }
+]
