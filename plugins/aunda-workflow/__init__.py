@@ -4,10 +4,10 @@ Three mechanisms, all fail-open (a bug here must never brick the aunda tool):
 
 1. A system-prompt section baked into every session so the agent always knows the
    workflow without being reminded.
-2. transform_tool_result: after each ``aunda_run_command`` result, append a
+2. transform_tool_result: after each ``aunda_vm_run`` result, append a
    REQUIRED-next-step block telling the agent to run a CVE lookup from that output
    before the next Aunda command (rides back to the model next turn).
-3. pre_tool_call gate: block the next ``aunda_run_command`` until a web/CVE lookup
+3. pre_tool_call gate: block the next ``aunda_vm_run`` until a web/CVE lookup
    has happened since the last Aunda output. This is the hard enforcement.
 
 Env switches:
@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from typing import Any, Optional, Set
 
-AUNDA_TOOL = "aunda_run_command"
+AUNDA_TOOL = "aunda_vm_run"
 # A tool name counts as a CVE/web lookup if it contains any of these.
 WEB_HINTS = ("web", "search", "fetch", "browse", "cve", "nvd", "osv", "vuln")
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -28,7 +28,7 @@ _TRUTHY = {"1", "true", "yes", "on"}
 _pending: Set[str] = set()
 
 POLICY = (
-    "AUNDA PENTEST WORKFLOW (always in effect for aunda_run_command):\n"
+    "AUNDA PENTEST WORKFLOW (always in effect for aunda_vm_run):\n"
     "- Aunda executes inside the Aunda Docker container (Kali-based). Use a target "
     "address reachable FROM the container: a service on the Mac host is at "
     "host.docker.internal:<port> (e.g. Juice Shop on the Mac at :3000 -> "
@@ -36,7 +36,7 @@ POLICY = (
     "the service truly runs inside the container — there, localhost is the container "
     "itself. Burp on the Mac reaches a Mac service at localhost; the container reaches "
     "Burp at host.docker.internal:<port>.\n"
-    "- Before each NEW aunda_run_command after the first, you MUST first use the "
+    "- Before each NEW aunda_vm_run after the first, you MUST first use the "
     "`web` toolset to look up current CVEs (NVD / CISA KEV / OSV / GitHub Advisory) "
     "for any product/version/tech revealed by the latest Aunda output, then confirm "
     "a usable exploit with `searchsploit` via Aunda.\n"
@@ -48,7 +48,7 @@ POLICY = (
 
 NEXT_STEP = (
     "\n\n---\n⚙️ Aunda workflow — REQUIRED next step\n"
-    "Before your next `aunda_run_command`, use the `web` toolset to look up current "
+    "Before your next `aunda_vm_run`, use the `web` toolset to look up current "
     "CVEs (NVD / CISA KEV / OSV) for any product, framework, library, version or tech "
     "revealed in the output above, then confirm exploitability with `searchsploit`. "
     "Do the web CVE lookup first — the next Aunda command is gated on it."

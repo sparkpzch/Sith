@@ -2,18 +2,17 @@
 # Set the Aunda external-data mode — how much outside information the pentest may use.
 # Default (no file) is FULL. Change it ONLY when you want to, e.g. for a clean benchmark.
 #
-#   full   web toolset ON  + CVE DBs ON  + container internet OPEN   (normal work; default)
-#   cve    web toolset OFF + CVE DBs ON  + container internet CUT    (structured CVE lookups only)
-#   off    web toolset OFF + CVE DBs OFF + container internet CUT    (fully offline — benchmark)
+#   full   web toolset ON  + CVE DBs ON    (normal work; default)
+#   cve    web toolset OFF + CVE DBs ON    (structured CVE lookups only)
+#   off    web toolset OFF + CVE DBs OFF   (fully offline — benchmark)
 #
-# This writes ~/.aunda/external (read by the plugin's cve_lookup + egress), toggles the `web`
-# toolset on Sith's profile (the default Hermes profile), and re-applies the container egress
-# lock if the container is up.
+# This writes ~/.aunda/external (read by the plugin's cve_lookup) and toggles the `web`
+# toolset on Sith's profile (the default Hermes profile).
 #
 #   scripts/aunda-external.sh {off|cve|full|status}
 #
 # NOTE: the web-toolset change takes effect in a NEW hermes session (tools load at session
-# start). The CVE gate and container egress take effect immediately.
+# start). The CVE gate takes effect immediately.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXTERNAL_FILE="${HOME}/.aunda/external"
@@ -58,12 +57,5 @@ else
   echo "… '$HERMES' not on PATH; web toolset NOT toggled. Run: $HERMES -p $PROFILE tools $([ "$action" = full ] && echo enable || echo disable) web"
 fi
 
-# container egress (immediate)
-if "${AUNDA_DOCKER:-docker}" ps -q -f "name=^${AUNDA_CONTAINER:-aunda}$" 2>/dev/null | grep -q .; then
-  AUNDA_EXTERNAL="$action" "$ROOT/scripts/aunda-egress.sh" "${AUNDA_CONTAINER:-aunda}" || true
-else
-  echo "  (container not running — egress lock will apply on next aunda_up / aunda-docker.sh up)"
-fi
-
-[ "$action" != full ] && echo "⚠ offline/CVE mode: set the target in ~/.aunda/scope so egress allows it (IP or host.docker.internal)."
+[ "$action" != full ] && echo "⚠ offline/CVE mode: web + general internet lookups are off; cve_lookup still works in 'cve'."
 echo "Done. Start a new hermes session for the web-toolset change to take effect."

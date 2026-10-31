@@ -1,0 +1,36 @@
+name: aunda-parallels
+version: 0.1.0
+description: Run any Kali command inside a Parallels Kali VM over SSH (the VM-only backend that replaces Docker), with scope enforcement, per-command approval (shared with aunda_autoapprove), and the same audit log.
+provides_tools:
+  - aunda_vm_run
+  - aunda_vm_up
+  - aunda_vm_down
+  - aunda_vm_status
+  - wifi_scope
+  - wifi_capture
+  - wifi_crack
+config_schema:
+  vm:
+    type: str
+    default: "Kali Linux 2026.2 ARM64"
+    description: Parallels VM name (see `prlctl list --all`). Used for start/stop only; never taken from the model.
+  ssh_target:
+    type: str
+    default: "parallels@10.211.55.11"
+    description: user@host for the SSH backend (the VM's shared-network IP)
+  ssh_key:
+    type: str
+    default: "~/.ssh/aunda_kali"
+    description: SSH private key the Mac uses to reach the VM
+  wifi_iface:
+    type: str
+    default: "wlan0"
+    description: monitor-mode-capable interface inside the VM (for the wifi tools)
+  artifacts_dir:
+    type: str
+    default: ""
+    description: Where per-run artifacts and audit.jsonl are saved on the Mac (empty = ~/.aunda/artifacts)
+  scope:
+    type: str
+    default: ""
+    description: In-scope hosts (comma/space separated). Empty = unrestricted. Unioned with ~/.aunda/scope.

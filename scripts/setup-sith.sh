@@ -45,27 +45,37 @@ echo "✓ sith-guard plugin installed + enabled"
 # Aunda — authorized pentest in a Kali-based Docker container (per-command approval on the
 # Mac) + its workflow plugin. Config comes from config/aunda.env; with no AUNDA_CONTAINER
 # the tool installs disabled.
-for ap in aunda aunda-workflow; do
+for ap in aunda aunda-workflow aunda-parallels; do
   # symlink the dir so repo edits (code + plugin.yaml) are live on the next session
   rm -rf "$HERMES_HOME/plugins/$ap"
   ln -sfn "$ROOT/plugins/$ap" "$HERMES_HOME/plugins/$ap"
 done
 AUNDA_ENV="$ROOT/config/aunda.env"
-AUNDA_CONTAINER=""; AUNDA_ARTIFACTS=""; AUNDA_SCOPE=""; AUNDA_AUTOAPPROVE_TTL=""
+AUNDA_ARTIFACTS=""; AUNDA_SCOPE=""; AUNDA_AUTOAPPROVE_TTL=""
+AUNDA_PARALLELS_VM=""; AUNDA_PARALLELS_SSH=""; AUNDA_PARALLELS_SSH_KEY=""; AUNDA_WIFI_IFACE=""
 # shellcheck disable=SC1090
 [[ -f "$AUNDA_ENV" ]] && source "$AUNDA_ENV"
-if [[ -n "$AUNDA_CONTAINER" ]]; then
-  hermes config set plugins.entries.aunda.settings.container "$AUNDA_CONTAINER" >/dev/null
-  hermes config set plugins.entries.aunda.settings.artifacts_dir "${AUNDA_ARTIFACTS:-}" >/dev/null
-  hermes config set plugins.entries.aunda.settings.scope "${AUNDA_SCOPE:-}" >/dev/null
-  hermes config set plugins.entries.aunda.settings.autoapprove_ttl "${AUNDA_AUTOAPPROVE_TTL:-15}" >/dev/null
-  hermes plugins enable aunda aunda-workflow >/dev/null
-  echo "✓ Aunda pentest installed + enabled (Docker container '$AUNDA_CONTAINER', scope='${AUNDA_SCOPE:-UNRESTRICTED}', approval on the Mac)"
-  echo "  build once: scripts/aunda-docker.sh build   ·   start: scripts/aunda-docker.sh up   ·   unlock: scripts/aunda-autoapprove.sh on"
+# Host-side Aunda helpers (auto-approve token, cve_lookup, external-data mode) + the workflow
+# plugin — always on. Live commands run in the Parallels Kali VM (aunda-parallels, below).
+hermes config set plugins.entries.aunda.settings.artifacts_dir "${AUNDA_ARTIFACTS:-}" >/dev/null
+hermes config set plugins.entries.aunda.settings.autoapprove_ttl "${AUNDA_AUTOAPPROVE_TTL:-15}" >/dev/null
+hermes plugins enable aunda aunda-workflow >/dev/null
+echo "✓ Aunda host-side helpers + workflow enabled (auto-approve · cve_lookup · external-data mode)"
+
+# Aunda (Parallels) — VM-only backend: each command runs over SSH into a Kali VM, so the VM's
+# passed-through USB WiFi radio is reachable. Replaces Docker. Enabled when AUNDA_PARALLELS_VM
+# is set in config/aunda.env; same scope + per-command approval + audit as the Docker backend.
+if [[ -n "$AUNDA_PARALLELS_VM" ]]; then
+  hermes config set plugins.entries.aunda-parallels.settings.vm "$AUNDA_PARALLELS_VM" >/dev/null
+  [[ -n "$AUNDA_PARALLELS_SSH" ]]     && hermes config set plugins.entries.aunda-parallels.settings.ssh_target "$AUNDA_PARALLELS_SSH" >/dev/null
+  [[ -n "$AUNDA_PARALLELS_SSH_KEY" ]] && hermes config set plugins.entries.aunda-parallels.settings.ssh_key "$AUNDA_PARALLELS_SSH_KEY" >/dev/null
+  [[ -n "$AUNDA_WIFI_IFACE" ]]        && hermes config set plugins.entries.aunda-parallels.settings.wifi_iface "$AUNDA_WIFI_IFACE" >/dev/null
+  hermes config set plugins.entries.aunda-parallels.settings.scope "${AUNDA_SCOPE:-}" >/dev/null
+  hermes plugins enable aunda-parallels >/dev/null
+  echo "✓ Aunda (Parallels VM) enabled — VM '$AUNDA_PARALLELS_VM' via ${AUNDA_PARALLELS_SSH:-ssh}, scope='${AUNDA_SCOPE:-UNRESTRICTED}', approval on the Mac"
+  echo "  in the VM: enable sshd + authorize the key; unlock approvals: scripts/aunda-autoapprove.sh on"
 else
-  hermes plugins enable aunda-workflow >/dev/null 2>&1 || true
-  hermes plugins disable aunda >/dev/null 2>&1 || true
-  echo "• Aunda pentest copied but OFF — set AUNDA_CONTAINER in config/aunda.env, then re-run setup-sith.sh"
+  hermes plugins disable aunda-parallels >/dev/null 2>&1 || true
 fi
 
 # Skills live in this repo and are loaded in place (edits apply without reinstalling).
