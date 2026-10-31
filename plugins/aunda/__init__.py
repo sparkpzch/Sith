@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -48,11 +49,40 @@ def _autoapprove_left():
         return 0
 
 
+def _sudo_authenticate():
+    """Confirm the operator by validating their Mac password with `sudo -v`. Returns
+    'ok' | 'wrong' | 'skipped' | 'notty'.
+
+    The password is collected through Hermes' OWN sudo prompt — the same in-UI prompt the
+    terminal tool uses — so it appears inside Hermes (desktop / gateway) and is typed there,
+    not on a hidden terminal. Hermes redacts it from logs and plugin hooks; this code pipes it
+    straight to `sudo -S` and never stores, logs, returns or re-prompts with it. Falls back to
+    sudo's own tty prompt when Hermes was started from a real terminal."""
+    password = ""
+    try:  # Hermes in-UI password prompt (prompt_toolkit / ACP callback).
+        # Private Hermes symbol, verified against the installed CLI; the except below fails
+        # closed to sudo's own tty prompt if this seam changes on a Hermes release.
+        from tools.terminal_tool_sudo import _prompt_for_sudo_password
+        password = _prompt_for_sudo_password(command="sudo -v   (unlock Aunda auto-approve)") or ""
+    except Exception:
+        password = ""
+    if password:
+        try:
+            proc = subprocess.run(["sudo", "-S", "-p", "", "-v"], input=password + "\n",
+                                  text=True, capture_output=True, timeout=30)
+        finally:
+            password = ""  # drop the plaintext immediately; never logged or returned
+        return "ok" if proc.returncode == 0 else "wrong"
+    if sys.stdin.isatty():  # Hermes launched from a real terminal: let sudo prompt there
+        return "ok" if subprocess.run(["sudo", "-v"], timeout=120).returncode == 0 else "wrong"
+    return "notty"
+
+
 def autoapprove(ctx, args, session_id="", **kwargs):
-    """status | on | off. 'on' authenticates the operator with `sudo -v` (the password is typed
-    into sudo's OWN prompt on the terminal; this code never sees, stores or transmits it) and
-    writes a time-limited token that the aunda-parallels tools honor. Fails closed where sudo
-    cannot prompt."""
+    """status | on | off. 'on' confirms the operator with `sudo -v`: Hermes shows its own
+    password prompt (type the Mac password right here in Hermes — it is hidden, redacted from
+    logs, piped straight to sudo and never stored), then writes a time-limited token the
+    aunda-parallels tools honor. Fails closed if the password is wrong or no prompt is possible."""
     action = (args.get("action") or "status").lower()
     token = _autoapprove_file()
     try:
@@ -68,14 +98,20 @@ def autoapprove(ctx, args, session_id="", **kwargs):
             return json.dumps({"auto_approve": False, "status": "disabled"})
         if action == "on":
             ttl = int(ctx.get_config("autoapprove_ttl", default=15) or 15)
-            result = subprocess.run(["sudo", "-v"], timeout=120)  # inherits tty; no password captured
-            if result.returncode != 0:
-                return json.dumps({"error": "sudo authentication failed or no terminal to prompt. "
-                                   f"Enable from your terminal: scripts/aunda-autoapprove.sh on {ttl}"})
-            token.parent.mkdir(parents=True, exist_ok=True)
-            token.write_text(str(time.time() + ttl * 60))
-            _audit(ctx, {"ts": time.time(), "event": "autoapprove_on", "minutes": ttl, "session": session_id})
-            return json.dumps({"auto_approve": True, "minutes": ttl})
+            outcome = _sudo_authenticate()
+            if outcome == "ok":
+                token.parent.mkdir(parents=True, exist_ok=True)
+                token.write_text(str(time.time() + ttl * 60))
+                _audit(ctx, {"ts": time.time(), "event": "autoapprove_on", "minutes": ttl, "session": session_id})
+                return json.dumps({"auto_approve": True, "minutes": ttl})
+            _audit(ctx, {"ts": time.time(), "event": "autoapprove_denied", "reason": outcome, "session": session_id})
+            msg = {"wrong": "that password was not accepted by sudo — auto-approve not enabled. "
+                            "Run `aunda_autoapprove on` to try again.",
+                   "skipped": "no password entered in the Hermes prompt — auto-approve not enabled.",
+                   "notty": "could not show a password prompt here. Enable it from your own terminal: "
+                            f"scripts/aunda-autoapprove.sh on {ttl}"}.get(
+                       outcome, "sudo authentication failed — auto-approve not enabled.")
+            return json.dumps({"auto_approve": False, "error": msg})
         return json.dumps({"error": "action must be status | on | off"})
     except subprocess.TimeoutExpired:
         return json.dumps({"error": "sudo prompt timed out; auto-approve not enabled"})
@@ -254,7 +290,7 @@ def register(ctx):
     ctx.register_tool(
         name="aunda_autoapprove", toolset="aunda",
         schema={"name": "aunda_autoapprove",
-                "description": "Manage auto-approve: 'status' shows time left; 'on' authenticates the operator via sudo (password typed into sudo's own prompt — never seen or stored here) and unlocks approval-free runs for a time window; 'off' relocks. The aunda-parallels tools honor this token; scope and the audit log always apply, even while on.",
+                "description": "Manage auto-approve: 'status' shows time left; 'on' confirms the operator with sudo — Hermes shows its own password prompt, so the user types their Mac password right here in Hermes (hidden, redacted from logs, piped straight to sudo, never stored) — then unlocks approval-free runs for a time window; 'off' relocks. The aunda-parallels tools honor this token; scope and the audit log always apply, even while on.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["status", "on", "off"], "default": "status"}},
                     "additionalProperties": False}},
