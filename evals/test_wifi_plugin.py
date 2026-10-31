@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Unit tests for the aunda-parallels wifi tools: the model may not self-authorize a target,
+and a capture verifies the BSSID is on air instead of trusting a user-typed 'Name:MAC'."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "aunda-parallels" / "__init__.py"
+spec = importlib.util.spec_from_file_location("aunda_parallels", PLUGIN)
+ap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ap)
+
+
+class WifiScopeGate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()) / "wifi-scope"
+        self.orig_file, self.orig_ask = ap._wifi_scope_file, ap.ask_once
+        ap._wifi_scope_file = lambda: self.tmp
+        self.addCleanup(lambda: setattr(ap, "_wifi_scope_file", self.orig_file))
+        self.addCleanup(lambda: setattr(ap, "ask_once", self.orig_ask))
+
+    def _add(self, approved):
+        ap.ask_once = lambda *a, **k: approved
+        return json.loads(ap.wifi_scope(ctx=None, args={"action": "add", "target": "Jpn"}))
+
+    def test_add_denied_without_human_approval(self):
+        res = self._add(False)
+        self.assertTrue(res.get("denied"))
+        self.assertFalse(self.tmp.exists())  # nothing written
+
+    def test_add_allowed_with_human_approval(self):
+        res = self._add(True)
+        self.assertIn("Jpn", res.get("wifi_scope", []))
+
+    def test_remove_needs_no_gate(self):
+        self.tmp.write_text("Jpn\n")
+        ap.ask_once = lambda *a, **k: (_ for _ in ()).throw(AssertionError("remove must not prompt"))
+        res = json.loads(ap.wifi_scope(ctx=None, args={"action": "remove", "target": "Jpn"}))
+        self.assertEqual(res.get("wifi_scope"), [])
+
+
+class CaptureVerifiesBssid(unittest.TestCase):
+    def test_script_always_probes_and_reports_essid(self):
+        script = ap._capture_script("wlan0", "AC:07:75:16:DB:FA", None, "/tmp/x", 90, False, "")
+        self.assertIn("SEEN=yes", script)
+        self.assertIn("SEEN=no", script)
+        self.assertIn("OBSERVED_ESSID=", script)
+
+    def test_is_bssid(self):
+        self.assertTrue(ap._is_bssid("ac:07:75:16:db:fa"))
+        self.assertFalse(ap._is_bssid("Jpn"))
+        self.assertFalse(ap._is_bssid("Jpn:ac:07:75:16:db:fa"))
+
+    def test_scan_script_is_generic(self):
+        s = ap._scan_script("wlan0", "/tmp/scan", 20)
+        self.assertIn("airodump-ng --output-format csv", s)
+        self.assertNotIn("--bssid", s)          # a discovery scan names no target
+        for hard in ("58:d3", "ac:07", "Jpn", "Japan"):
+            self.assertNotIn(hard, s)           # nothing hard-coded
+
+
+class ResolveEssidToBssid(unittest.TestCase):
+    # a real airodump-ng CSV: header row, two APs (same name on 2.4 + 5 GHz), then the client section
+    CSV = (
+        "\r\n"
+        "BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, "
+        "Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key\r\n"
+        "58:D3:12:AD:4D:2A, t, t,  6, 130, WPA2, CCMP, PSK, -40, 10, 0, 0.0.0.0,  5, Jpn_2.4.G, \r\n"
+        "58:D3:12:AD:4D:2B, t, t, 36, 780, WPA2, CCMP, PSK, -52, 10, 0, 0.0.0.0,  6, Jpn_5.G, \r\n"
+        "AA:BB:CC:DD:EE:FF, t, t, 11, 130, WPA2, CCMP, PSK, -70, 10, 0, 0.0.0.0,  8, Neighbour, \r\n"
+        "\r\n"
+        "Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs\r\n"
+        "11:22:33:44:55:66, t, t, -48, 5, 58:D3:12:AD:4D:2B,\r\n"
+    )
+
+    def test_parses_by_header_not_offset(self):
+        aps = ap._parse_ap_csv(self.CSV)
+        self.assertEqual(len(aps), 3)  # client section excluded
+        jpn5 = [a for a in aps if a["essid"] == "Jpn_5.G"][0]
+        self.assertEqual(jpn5["bssid"], "58:d3:12:ad:4d:2b")
+        self.assertEqual(jpn5["channel"], "36")
+
+    def test_match_is_exact_and_case_insensitive(self):
+        aps = ap._parse_ap_csv(self.CSV)
+        hit = [a for a in aps if a["essid"].lower() == "jpn_5.g"]
+        self.assertEqual([a["bssid"] for a in hit], ["58:d3:12:ad:4d:2b"])
+        self.assertEqual([a for a in aps if a["essid"].lower() == "jpn"], [])  # not a prefix match
+
+
+class BssidFromWifiAddr(unittest.TestCase):
+    APS = [{"bssid": "58:d3:12:ad:4d:2a", "channel": "6", "essid": "Jpn_2.4.G"},
+           {"bssid": "58:d3:12:ad:4d:2b", "channel": "36", "essid": "Jpn_5.G"},
+           {"bssid": "aa:bb:cc:dd:ee:ff", "channel": "11", "essid": "Neighbour"}]
+
+    def test_router_prefix_is_first_five_octets(self):
+        self.assertEqual(ap._router_prefix("58:D3:12:AD:4D:2B"), "58:d3:12:ad:4d")
+
+    def test_finds_real_bssid_from_an_adjacent_or_label_addr(self):
+        # the user typed ...4d:28 (a base/label MAC never on air); the router's live radios resolve
+        found = ap._same_router_aps(self.APS, "58:d3:12:ad:4d:28")
+        self.assertEqual(sorted(a["bssid"] for a in found),
+                         ["58:d3:12:ad:4d:2a", "58:d3:12:ad:4d:2b"])
+
+    def test_does_not_pull_in_a_different_router(self):
+        found = ap._same_router_aps(self.APS, "58:d3:12:ad:4d:2b")
+        self.assertNotIn("aa:bb:cc:dd:ee:ff", [a["bssid"] for a in found])
+
+    def test_empty_scan_is_safe(self):
+        self.assertEqual(ap._same_router_aps(None, "58:d3:12:ad:4d:2b"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
