@@ -6,13 +6,16 @@ macOS cannot do.
 The same three controls as the Docker plugin always apply, in this order:
   1. SCOPE — the target host and every host literal in the command must be in the allowlist
      (config `scope` + ~/.aunda/scope). Out of scope => blocked, never run.
-  2. APPROVAL — by default (config `autoapprove_default`, on) the first command that needs
-     approval unlocks auto-approve once via Hermes' sudo-password prompt (type the Mac password
-     in Hermes), then the window (`autoapprove_ttl`, 15 min) keeps later commands quiet — no
-     per-command loop. A declined unlock falls back to per-command approval and is not re-asked.
-     Set autoapprove_default=false for the classic per-command prompt. Either way auto-approve
-     skips only the prompt — scope and audit still apply, and wifi deauth always needs fresh
-     approval. The window is the shared ~/.aunda/autoapprove token (also set by aunda_autoapprove).
+  2. APPROVAL — every command is confirmed through Hermes' own approval gate
+     (`request_tool_approval`), which surfaces on the CLI AND in the desktop / gateway UI, so the
+     prompt actually pops up however Hermes is run. Pick [s]ession / [a]lways once to stop the
+     per-command loop. By default (config `autoapprove_default`, on) the first command also tries
+     to unlock the sudo-gated auto-approve window (`autoapprove_ttl`, 15 min) via Hermes' sudo
+     prompt where one is available (CLI / registered callback); where it is not, it silently falls
+     back to the normal approval popup — no hang, no re-nag. Set autoapprove_default=false to skip
+     the sudo unlock. Either way approval skips only the prompt — scope and audit still apply, and
+     wifi deauth always needs fresh approval (a unique rule each time). The window is the shared
+     ~/.aunda/autoapprove token (also set by aunda_autoapprove).
   3. AUDIT — every attempt (run, denied, blocked) is appended to <artifacts>/audit.jsonl.
 The VM name, ssh target and key come from config/env, never from the model, so these tools can
 only ever reach the configured Kali VM."""
@@ -212,22 +215,29 @@ def _sudo_authenticate():
     through Hermes' OWN in-UI sudo prompt (hidden, redacted from logs, piped straight to sudo,
     never stored or returned). Falls back to sudo's tty prompt when Hermes runs from a real
     terminal. Returns 'ok' | 'wrong' | 'skipped' | 'notty'."""
-    password = ""
     try:  # private Hermes seam, verified against the installed CLI; except fails closed below
-        from tools.terminal_tool_sudo import _prompt_for_sudo_password
-        password = _prompt_for_sudo_password(command="sudo -v   (unlock Aunda auto-approve)") or ""
+        from tools.terminal_tool import _get_sudo_password_callback
+        has_cb = _get_sudo_password_callback() is not None
     except Exception:
+        has_cb = False
+    if has_cb:  # Hermes can show a hidden sudo prompt (CLI panel / registered callback)
         password = ""
-    if password:
+        try:
+            from tools.terminal_tool_sudo import _prompt_for_sudo_password
+            password = _prompt_for_sudo_password(command="sudo -v   (unlock Aunda auto-approve)") or ""
+        except Exception:
+            password = ""
+        if not password:
+            return "skipped"
         try:
             proc = subprocess.run(["sudo", "-S", "-p", "", "-v"], input=password + "\n",
                                   text=True, capture_output=True, timeout=30)
         finally:
             password = ""  # drop the plaintext immediately
         return "ok" if proc.returncode == 0 else "wrong"
-    if sys.stdin.isatty():
+    if sys.stdin.isatty():  # a real terminal: let sudo prompt there
         return "ok" if subprocess.run(["sudo", "-v"], timeout=120).returncode == 0 else "wrong"
-    return "notty"
+    return "notty"  # no sudo prompt possible here — caller falls back to the approval popup
 
 
 def _unlock_autoapprove(ctx, session_id):
@@ -281,16 +291,31 @@ def _audit(ctx, entry):
         pass
 
 
-def ask_once(command, description):
-    # Verified against the installed Hermes CLI. Fail closed if its prompt API changes.
-    from tools.terminal_tool import _get_approval_callback
-    from tools.approval_prompt import prompt_dangerous_approval
-    callback = _get_approval_callback()
-    if callback is None and not sys.stdin.isatty():
+def ask_once(command, description, rule_key="aunda_vm_run"):
+    """Human approval through Hermes' transport-agnostic gate (request_tool_approval): it surfaces
+    on the CLI prompt AND the desktop / gateway UI — unlike the CLI-only prompt_dangerous_approval,
+    which never pops up under the app. `rule_key` sets the allowlist grain: a STABLE key lets the
+    user pick [s]ession / [a]lways once to stop the per-command loop; a UNIQUE-per-call key forces
+    a fresh prompt every time (deauth). Falls back to the CLI prompt on older Hermes; fails closed
+    (no approval) when no human or gateway can be reached."""
+    try:  # the documented plugin approval entry point; handles CLI + gateway + fail-closed
+        from tools.approval import request_tool_approval
+        from tools.terminal_tool import _get_approval_callback
+        res = request_tool_approval("aunda_vm_run", description, rule_key=rule_key,
+                                    approval_callback=_get_approval_callback())
+        return bool(res.get("approved"))
+    except Exception:
+        pass
+    try:  # legacy CLI-only Hermes
+        from tools.terminal_tool import _get_approval_callback
+        from tools.approval_prompt import prompt_dangerous_approval
+        callback = _get_approval_callback()
+        if callback is None and not sys.stdin.isatty():
+            return False
+        return prompt_dangerous_approval(command, description, allow_permanent=False,
+                                         allow_session=False, approval_callback=callback) == "once"
+    except Exception:
         return False
-    return prompt_dangerous_approval(
-        command, description, allow_permanent=False, allow_session=False,
-        approval_callback=callback) == "once"
 
 
 # ---- lifecycle -----------------------------------------------------------------------------
@@ -562,14 +587,15 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
                 f"{' client=' + client if client else ''}. {why}")
         synth_cmd = f"wifi_capture {bssid} dur={duration} deauth={deauth}"
         # deauth is disruptive: ALWAYS require fresh human approval (never the auto-approve window).
+        # A unique rule_key per call means [s]ession/[a]lways can't suppress the next deauth prompt.
         if deauth:
-            mode = "manual" if ask_once(synth_cmd, desc) else None
+            mode = "manual" if ask_once(synth_cmd, desc, rule_key=f"wifi_deauth:{uuid.uuid4().hex}") else None
         elif _autoapprove_left() > 0:
             mode = "auto"
         elif _autoapprove_default(ctx) and _unlock_autoapprove(ctx, session_id):
             mode = "auto"
         else:
-            mode = "manual" if ask_once(synth_cmd, desc) else None
+            mode = "manual" if ask_once(synth_cmd, desc, rule_key="wifi_capture") else None
         if not mode:
             _audit(ctx, {"ts": time.time(), "run_id": run_id, "session": session_id, "event": "wifi_capture",
                          "bssid": bssid, "mode": "denied"})

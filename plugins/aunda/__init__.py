@@ -58,15 +58,22 @@ def _sudo_authenticate():
     not on a hidden terminal. Hermes redacts it from logs and plugin hooks; this code pipes it
     straight to `sudo -S` and never stores, logs, returns or re-prompts with it. Falls back to
     sudo's own tty prompt when Hermes was started from a real terminal."""
-    password = ""
-    try:  # Hermes in-UI password prompt (prompt_toolkit / ACP callback).
-        # Private Hermes symbol, verified against the installed CLI; the except below fails
-        # closed to sudo's own tty prompt if this seam changes on a Hermes release.
-        from tools.terminal_tool_sudo import _prompt_for_sudo_password
-        password = _prompt_for_sudo_password(command="sudo -v   (unlock Aunda auto-approve)") or ""
+    # Only prompt where Hermes can actually show a hidden sudo prompt (a registered callback),
+    # so we never block on /dev/tty in a context that has no terminal.
+    try:  # private Hermes seam, verified against the installed CLI; except fails closed below
+        from tools.terminal_tool import _get_sudo_password_callback
+        has_cb = _get_sudo_password_callback() is not None
     except Exception:
+        has_cb = False
+    if has_cb:
         password = ""
-    if password:
+        try:
+            from tools.terminal_tool_sudo import _prompt_for_sudo_password
+            password = _prompt_for_sudo_password(command="sudo -v   (unlock Aunda auto-approve)") or ""
+        except Exception:
+            password = ""
+        if not password:
+            return "skipped"
         try:
             proc = subprocess.run(["sudo", "-S", "-p", "", "-v"], input=password + "\n",
                                   text=True, capture_output=True, timeout=30)
