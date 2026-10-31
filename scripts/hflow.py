@@ -253,8 +253,9 @@ def start_pipeline(prompt: str, runs_dir: Path, overrides: dict[str, dict[str, s
 # Hard cap on send-backs per run, counted by hflow from the board (verifier requests + gate
 # failures). The verifier's own "3 rounds" rule is only a backup.
 MAX_REJECTIONS = 3
-EXECUTE_STAGE = ("\n## Stage\n2/4 Execute the spec from the parent card, then hand off with "
-                 "kanban_request_review(reviewer=\"flow-verifier\"). Never kanban_complete this card.\n"
+EXECUTE_STAGE = ("\n## Stage\n2/4 Execute the spec from the parent card, then hand off the way "
+                 "`flow_gate.py handoff <workspace>` prints: ROUTE: review -> "
+                 "kanban_request_review(reviewer=\"flow-verifier\"); ROUTE: complete -> kanban_complete.\n"
                  "3/4 (flow-verifier) Verify every acceptance criterion; PASS -> kanban_complete, "
                  "FAIL -> kanban_request_changes (max 3 rounds, then kanban_block).\n"
                  "hflow runs the locked checks (evidence/checks.lock.json) itself at every hand-off and "
@@ -497,7 +498,11 @@ def supervise(run: dict) -> list[str]:
         gate = flow_gate.final_gate(run_dir, f"final-{len(g['final_checked'])}", verifier_verdicts(card))
         g["verdict"] = gate["verdict"]
         if gate["verdict"] in ("PASS", "UNVERIFIED"):
-            board("unblock", run["cards"]["summarize"], "--reason", f"evidence gate: {gate['verdict']}")
+            # A blocked card can be completed directly, so no summarizer can claim it first.
+            fast = gate["verdict"] == "PASS" and not gate["judged_by_hand"] and flow_gate.fast_path_enabled()
+            if not (fast and board("complete", run["cards"]["summarize"], "--result", "report written by hflow",
+                                   "--summary", flow_gate.write_fast_report(run_dir, gate)).returncode == 0):
+                board("unblock", run["cards"]["summarize"], "--reason", f"evidence gate: {gate['verdict']}")
             g["released"] = True
             msgs.append(f"✅ evidence gate {gate['verdict']}: checks {gate['checks']}"
                         + ("  (nothing machine-checkable — report will say so)" if gate["verdict"] == "UNVERIFIED"
@@ -759,7 +764,8 @@ def wait_for(run: dict, poll: int, timeout: int) -> int:
                         rounds += 1
                         finish("verify", f"↻ sent back for fixes → round {rounds}")
                 if status == "done" and prev_status != "done" and (card != "execute_verify" or phase == "verify"):
-                    finish(phase, "✓ passed" if phase == "verify" else "✓ done")
+                    finish(phase, ("✓ passed" if phase in started else "skipped: code checks only")
+                           if phase == "verify" else "✓ done")
                     current = None
                 if active and (not was_active or prev_phase != phase):
                     started[phase] = info["run_started"] if first or not was_active else time.time()

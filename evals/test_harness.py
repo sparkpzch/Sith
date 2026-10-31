@@ -44,6 +44,7 @@ def make_run(checks: list[dict], review: str | None = None, lock: bool = True) -
 PASSING = [{"id": "AC1", "criterion": "file exists", "check": "test -f out.txt"},
            {"id": "AC2", "criterion": "content", "check": "grep -qx 42 out.txt"},
            {"id": "AC3", "criterion": "readable output", "check": None}]
+CODE_ONLY = PASSING[:2]
 REVIEWED = "| AC1 | pass |\n| AC2 | pass |\n| AC3 | pass |\n"
 
 
@@ -323,6 +324,70 @@ class Supervisor(unittest.TestCase):
         hflow.supervise(self.run_)
         self.assertTrue((self.dir / "evidence" / "round-1.json").exists())
         self.assertTrue(any(c[0] == "comment" for c in self.fb.calls))
+
+    def fast_board(self, checks=CODE_ONLY):
+        self.fb.board = self.record_complete
+        hflow.board = self.fb.board
+        self.dir = make_run(checks)
+        self.run_["run_dir"] = str(self.dir)
+        os.environ["FAST_PATH"] = "1"
+        self.addCleanup(os.environ.pop, "FAST_PATH", None)
+
+    def record_complete(self, *args):
+        if args[0] == "complete":
+            self.fb.calls.append(args)
+            self.fb.cards[args[1]]["status"] = "done"
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return FakeBoard.board(self.fb, *args)
+
+    def test_fast_path_skips_verifier_and_summarizer_when_code_proves_all(self):
+        self.fast_board()
+        hflow.supervise(self.run_)
+        (self.dir / "out.txt").write_text("42\n")
+        self.assertEqual(flow_gate.handoff_route(self.dir)[0], "complete")
+        self.fb.cards["t_exe"]["status"] = "done"
+        hflow.supervise(self.run_)
+        self.assertEqual(self.run_["gate"]["verdict"], "PASS")
+        self.assertEqual(self.fb.cards["t_sum"]["status"], "done")
+        self.assertFalse([c for c in self.fb.calls if c[0] == "unblock"])
+        self.assertIn("Evidence gate PASS", (self.dir / "REPORT.md").read_text(encoding="utf-8"))
+
+    def test_fast_path_off_keeps_the_verifier(self):
+        hflow.supervise(self.run_)
+        (self.dir / "out.txt").write_text("42\n")
+        os.environ["FAST_PATH"] = "0"
+        self.addCleanup(os.environ.pop, "FAST_PATH", None)
+        self.assertEqual(flow_gate.handoff_route(self.dir)[0], "review")
+
+    def test_fast_path_failing_or_by_hand_goes_to_review(self):
+        self.fast_board()
+        hflow.supervise(self.run_)
+        self.assertEqual(flow_gate.handoff_route(self.dir)[0], "review")      # nothing built yet
+        by_hand = make_run(PASSING)
+        (by_hand / "out.txt").write_text("42\n")
+        self.assertEqual(flow_gate.handoff_route(by_hand)[0], "review")
+
+    def test_fast_path_complete_without_review_still_needs_by_hand_review(self):
+        self.fast_board(PASSING)
+        hflow.supervise(self.run_)
+        (self.dir / "out.txt").write_text("42\n")
+        self.fb.cards["t_exe"]["status"] = "done"                             # worker ignored the route
+        hflow.supervise(self.run_)
+        self.assertNotEqual(self.fb.cards["t_sum"]["status"], "done")
+        self.assertFalse(self.run_["gate"]["released"])
+
+    def test_fast_path_falls_back_to_summarizer_if_complete_fails(self):
+        self.fast_board()
+        hflow.supervise(self.run_)
+        (self.dir / "out.txt").write_text("42\n")
+        def refuse(*args):
+            if args[0] == "complete":
+                return subprocess.CompletedProcess(args, 1, "", "no")
+            return FakeBoard.board(self.fb, *args)
+        hflow.board = refuse
+        self.fb.cards["t_exe"]["status"] = "done"
+        hflow.supervise(self.run_)
+        self.assertEqual(self.fb.cards["t_sum"]["status"], "ready")
 
     def test_no_progress_stops_the_loop(self):
         for _ in range(2):                          # same failing checks in two hand-offs

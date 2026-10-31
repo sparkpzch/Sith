@@ -40,5 +40,5 @@ config_schema:
     description: On the first command that needs approval, unlock auto-approve once via the Hermes sudo-password prompt instead of asking per command. false = classic per-command approval. Scope + audit always apply; deauth still needs fresh approval.
   autoapprove_ttl:
     type: int
-    default: 15
-    description: Minutes the auto-approve window stays open after a successful sudo unlock.
+    default: 180
+    description: Minutes the auto-approve window stays open after a successful sudo unlock. Longer = fewer prompts during one authorized test session (scope + audit still apply, and deauth still needs fresh approval every time). Set lower for tighter per-command oversight.

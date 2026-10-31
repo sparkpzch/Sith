@@ -500,6 +500,19 @@ def wifi_scope(ctx, args, session_id="", **kwargs):
         if action in ("add", "remove"):
             if not target:
                 return json.dumps({"error": "target (ESSID or BSSID) required for add/remove"})
+            # Adding a target GRANTS authorization to attack it, so the model may never do it on
+            # its own — a human must approve each add (a unique rule_key so it can't be suppressed).
+            # remove only narrows authorization, so it needs no gate.
+            if action == "add" and not ask_once(
+                    f"wifi_scope add {target}",
+                    f"Authorize a NEW wireless target for capture/deauth: '{target}'. Only add a network you "
+                    f"own or have written authorization to test. Add it to ~/.aunda/wifi-scope?",
+                    rule_key=f"wifi_scope_add:{uuid.uuid4().hex}"):
+                _audit(ctx, {"ts": time.time(), "event": "wifi_scope_add_denied", "target": target,
+                             "session": session_id})
+                return json.dumps({"denied": True, "target": target,
+                                   "message": "wifi_scope add needs human approval — not added. The operator "
+                                              "must authorize a new wireless target; the model cannot self-authorize."})
             kept = [x for x in cur if x.lower() != target.lower()]
             if action == "add":
                 kept.append(target)
@@ -529,9 +542,17 @@ sudo -n airmon-ng start "$IFACE" >/dev/null 2>&1
 MON=$(iw dev | awk '/Interface/{i=$2}/type monitor/{print i}' | head -1)
 if [ -z "$MON" ]; then echo "MON=NONE"; exit 0; fi
 echo "MON=$MON"
-if [ -z "$CH" ] || [ "$CH" = "0" ]; then
-  timeout -k 3 12 sudo -n airodump-ng --bssid "$BSSID" --output-format csv -w "$OUT.scan" "$MON" >/dev/null 2>&1
-  CH=$(awk -F, -v b="$BSSID" 'tolower($1) ~ tolower(b){gsub(/ /,"",$4); print $4}' "$OUT.scan-01.csv" 2>/dev/null | head -1)
+# Always probe first: confirm the BSSID is really on air, and learn its channel + the ESSID it
+# actually broadcasts. A user-typed "Name:MAC" is NOT proof the MAC is that network's BSSID.
+timeout -k 3 12 sudo -n airodump-ng --bssid "$BSSID" --output-format csv -w "$OUT.scan" "$MON" >/dev/null 2>&1
+ROW=$(awk -F, -v b="$BSSID" 'tolower($1) ~ tolower(b){print; exit}' "$OUT.scan-01.csv" 2>/dev/null)
+if [ -n "$ROW" ]; then
+  echo "SEEN=yes"
+  PROBE_CH=$(printf '%s' "$ROW" | awk -F, '{gsub(/ /,"",$4); print $4}')
+  echo "OBSERVED_ESSID=$(printf '%s' "$ROW" | awk -F, '{gsub(/^ +| +$/,"",$NF); print $NF}')"
+  if [ -z "$CH" ] || [ "$CH" = "0" ]; then CH="$PROBE_CH"; fi
+else
+  echo "SEEN=no"
 fi
 echo "CH=$CH"
 CHOPT=""; [ -n "$CH" ] && CHOPT="-c $CH"
@@ -559,6 +580,87 @@ echo "DONE"
     return tpl
 
 
+def _scan_script(iface, out, duration):
+    """Bounded neighbourhood scan: monitor on -> airodump-ng (all APs) -> monitor off -> print the
+    CSV so the Mac side can parse it. No target, BSSID, SSID or channel is baked in here."""
+    tpl = r'''
+set +e
+IFACE=@IFACE@; OUT=@OUT@; DUR=@DUR@
+mkdir -p "$(dirname "$OUT")"
+sudo -n airmon-ng start "$IFACE" >/dev/null 2>&1
+MON=$(iw dev | awk '/Interface/{i=$2}/type monitor/{print i}' | head -1)
+if [ -z "$MON" ]; then echo "MON=NONE"; exit 0; fi
+echo "MON=$MON"
+timeout -k 5 "$DUR" sudo -n airodump-ng --output-format csv -w "$OUT" "$MON" >/dev/null 2>&1
+sudo -n airmon-ng stop "$MON" >/dev/null 2>&1
+echo "CSV_BEGIN"
+cat "$OUT-01.csv" 2>/dev/null
+echo "CSV_END"
+echo "DONE"
+'''
+    for k, v in {"@IFACE@": shlex.quote(iface), "@OUT@": shlex.quote(out),
+                 "@DUR@": shlex.quote(str(duration))}.items():
+        tpl = tpl.replace(k, v)
+    return tpl
+
+
+def _parse_ap_csv(text):
+    """Parse airodump-ng's CSV AP section into [{bssid, channel, essid}]. Columns are read by the
+    header row, not fixed offsets, so it survives airodump layout changes — nothing hard-coded."""
+    aps, header = [], None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("Station MAC"):   # the client section begins; APs are done
+            break
+        cols = [c.strip() for c in raw.split(",")]
+        if line.startswith("BSSID"):          # header row -> map column name to index
+            header = {name.lower(): i for i, name in enumerate(cols)}
+            continue
+        if header is None or not _is_bssid(cols[0]):
+            continue
+        def col(name, default=""):
+            i = header.get(name)
+            return cols[i] if i is not None and i < len(cols) else default
+        aps.append({"bssid": cols[0].lower(), "channel": col("channel"), "essid": col("essid")})
+    return aps
+
+
+def _scan_aps(ctx, iface, duration=20):
+    """Scan the air and return every AP seen as [{bssid, channel, essid}] (or None if monitor mode
+    could not start). The one place a neighbourhood scan happens; callers filter it."""
+    out = f"{_WIFI_CAP_DIR}/scan-{uuid.uuid4().hex[:8]}"
+    proc = _ssh_exec(ctx, _scan_script(iface, out, duration), duration + 60)
+    sout = proc.stdout or ""
+    if "MON=NONE" in sout:
+        return None, sout
+    csv = sout.split("CSV_BEGIN", 1)[-1].split("CSV_END", 1)[0] if "CSV_BEGIN" in sout else ""
+    return _parse_ap_csv(csv), sout
+
+
+def _resolve_essid(ctx, essid, iface, duration=20):
+    """APs whose ESSID matches `essid` (exact, case-insensitive). Never guesses a BSSID."""
+    aps, sout = _scan_aps(ctx, iface, duration)
+    if aps is None:
+        return None, sout
+    want = essid.strip().lower()
+    return [ap for ap in aps if ap["essid"].lower() == want], sout
+
+
+def _router_prefix(mac):
+    """The first five octets of a MAC — a router's radios / virtual BSSIDs share this and differ
+    only in the last octet (the 2.4 vs 5 GHz, guest-SSID, mesh case)."""
+    return mac.strip().lower().rsplit(":", 1)[0]
+
+
+def _same_router_aps(aps, mac):
+    """APs on air whose BSSID shares the router prefix of `mac` — i.e. the real BSSID(s) behind a
+    label/base MAC or an adjacent address. Generic: the prefix comes from the input, nothing fixed."""
+    pfx = _router_prefix(mac)
+    return [ap for ap in (aps or []) if _router_prefix(ap["bssid"]) == pfx]
+
+
 def wifi_capture(ctx, args, session_id="", **kwargs):
     """Capture a WPA handshake / PMKID from an AUTHORIZED AP (BSSID/ESSID must be in wifi-scope)."""
     run_id = uuid.uuid4().hex[:12]
@@ -569,9 +671,13 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         duration = max(15, min(int(args.get("duration", 90)), 600))
         deauth = bool(args.get("deauth", False))
         client = (args.get("client") or "").strip()
-        if not _is_bssid(bssid):
-            return json.dumps({"error": "bssid (AA:BB:CC:DD:EE:FF) is required", "run_id": run_id})
+        iface = ctx.get_config("wifi_iface", default="wlan0") or "wlan0"
+        if not _is_bssid(bssid) and not essid:
+            return json.dumps({"error": "give a bssid (AA:BB:CC:DD:EE:FF) or an essid to resolve by scan",
+                               "run_id": run_id})
 
+        # Authorize on whatever identity we have so far: a known BSSID, or the ESSID we are about
+        # to resolve. You can only resolve/capture a target already in wifi-scope.
         ok_auth, why = _wifi_authorized(bssid, essid)
         if not ok_auth:
             _audit(ctx, {"ts": time.time(), "run_id": run_id, "session": session_id, "event": "wifi_capture",
@@ -581,6 +687,28 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         ok_vm, detail = _vm_reachable(ctx)
         if not ok_vm:
             return json.dumps({"error": f"Kali VM unreachable — not run. {detail}", "run_id": run_id})
+
+        # No usable BSSID but an authorized ESSID: resolve the real BSSID + channel by scanning,
+        # instead of trusting a hand-typed MAC. Never guess when several APs share the ESSID.
+        if not _is_bssid(bssid):
+            matches, _tail = _resolve_essid(ctx, essid, iface)
+            if matches is None:
+                return json.dumps({"error": "monitor mode could not be enabled for the scan (adapter "
+                                   "passed through to the VM? driver loaded?)", "run_id": run_id})
+            if not matches:
+                return json.dumps({"error": f"ESSID '{essid}' was not seen on air — out of range, off, or the "
+                                   "adapter's band does not cover it.", "run_id": run_id, "resolved": []})
+            if len(matches) > 1:
+                return json.dumps({"error": f"ESSID '{essid}' resolves to {len(matches)} BSSIDs (e.g. 2.4/5 GHz "
+                                   "radios) — call wifi_capture again with the exact bssid you want.",
+                                   "run_id": run_id, "resolved": matches})
+            bssid = matches[0]["bssid"]
+            if channel in (None, "", 0, "0") and matches[0]["channel"]:
+                channel = matches[0]["channel"]
+            # re-check authorization now that we have the concrete BSSID (ESSID stays the scope anchor)
+            ok_auth, why = _wifi_authorized(bssid, essid)
+            if not ok_auth:
+                return json.dumps({"error": f"resolved BSSID {bssid} is out of wifi-scope. {why}", "run_id": run_id})
 
         desc = (f"WiFi capture in VM '{_vm_name(ctx)}': bssid={bssid} essid={essid or '-'} "
                 f"channel={channel or 'auto'} duration={duration}s deauth={'ON' if deauth else 'off'}"
@@ -603,7 +731,6 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
                                "message": "No human approval; capture not run. Do not retry without user instruction."})
 
         out = f"{_WIFI_CAP_DIR}/{run_id}"
-        iface = ctx.get_config("wifi_iface", default="wlan0") or "wlan0"
         chan = None
         try:
             chan = int(channel) if channel not in (None, "", "0", 0) else None
@@ -613,12 +740,15 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         proc = _ssh_exec(ctx, script, duration + 60)
         sout = proc.stdout or ""
         parsed = dict(line.split("=", 1) for line in sout.splitlines() if "=" in line and line.split("=", 1)[0]
-                      in ("MON", "CH", "HANDSHAKE", "HASH22000"))
+                      in ("MON", "CH", "SEEN", "OBSERVED_ESSID", "HANDSHAKE", "HASH22000"))
         handshake = parsed.get("HANDSHAKE") == "yes"
         hash_ok = parsed.get("HASH22000") == "yes"
+        seen = parsed.get("SEEN")
+        observed_essid = (parsed.get("OBSERVED_ESSID") or "").strip()
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_capture", "approval": mode,
                   "bssid": bssid, "essid": essid, "channel": parsed.get("CH") or chan, "deauth": deauth,
                   "backend": "parallels", "vm": _vm_name(ctx), "monitor_iface": parsed.get("MON"),
+                  "bssid_seen_on_air": None if seen is None else seen == "yes", "observed_essid": observed_essid,
                   "handshake_captured": handshake, "hash22000_ready": hash_ok,
                   "capture_cap": f"{out}-01.cap", "capture_22000": f"{out}.22000" if hash_ok else None,
                   "ts": time.time(), "raw_tail": sout.strip()[-400:]}
@@ -627,6 +757,27 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
                                             "handshake_captured", "hash22000_ready")})
         if parsed.get("MON") == "NONE":
             record["error"] = "monitor mode could not be enabled (adapter passed through to the VM? driver loaded?)"
+        elif seen == "no":
+            # The BSSID never appeared in the probe scan: don't blame "no client" or escalate to
+            # deauth — the address itself is unproven. Resolve the real BSSID from the router prefix:
+            # the given WiFi address and the live BSSID of the same router share their first 5 octets
+            # (the 2.4/5 GHz, guest-SSID, mesh case), so a full scan finds the address that is on air.
+            aps, _tail = _scan_aps(ctx, iface)
+            siblings = _same_router_aps(aps, bssid)
+            record["related_bssids"] = siblings
+            if siblings:
+                shown = ", ".join(f"{a['bssid']} (essid='{a['essid'] or '?'}' ch {a['channel'] or '?'})"
+                                  for a in siblings)
+                record["error"] = (f"BSSID {bssid} is not on air, but the same router is broadcasting: {shown}. "
+                                   "Capture the one you want by its real BSSID (add it to wifi-scope first), or "
+                                   f"call wifi_capture(essid=...) to let the tool resolve it. Do NOT deauth {bssid}.")
+            else:
+                record["error"] = (f"BSSID {bssid} was not seen on air, and no AP sharing its router prefix "
+                                   f"({_router_prefix(bssid)}:xx) is in range either. Check the address, the "
+                                   "adapter's band (2.4 vs 5 GHz), range, or whether the AP is powered on.")
+        elif observed_essid and essid and observed_essid.lower() != essid.lower():
+            record["warning"] = (f"BSSID {bssid} is on air but broadcasts ESSID '{observed_essid}', not the "
+                                 f"'{essid}' you named — confirm this is the intended network before cracking.")
         return json.dumps(record, ensure_ascii=False)
     except subprocess.TimeoutExpired:
         return json.dumps({"error": "capture timed out at the transport layer; check wifi_capture artifacts/VM.",
@@ -681,7 +832,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
     try:
         cap = (args.get("capture") or "").strip()
         wordlist = (args.get("wordlist") or "~/wordlists/rockyou.txt").strip()
-        max_runtime = max(30, min(int(args.get("max_runtime", 600)), 7200))
+        max_runtime = max(30, min(int(args.get("max_runtime", 10800)), 10800))  # default/ceiling 180 min
         attack = (args.get("attack") or "wordlist").strip().lower()
         if attack not in ("wordlist", "rules", "mask"):
             attack = "wordlist"
@@ -775,7 +926,7 @@ def register(ctx):
     ctx.register_tool(
         name="wifi_scope", toolset="aunda",
         schema={"name": "wifi_scope",
-                "description": "Manage the AUTHORIZED wireless-target allowlist (~/.aunda/wifi-scope): 'status' lists it, 'add'/'remove' a target (an ESSID or a BSSID AA:BB:CC:DD:EE:FF), 'clear' empties it. wifi_capture refuses any AP that is not in this list, and an EMPTY list authorizes nothing (fail-closed). Put only networks you own or have written authorization to test.",
+                "description": "Manage the AUTHORIZED wireless-target allowlist (~/.aunda/wifi-scope): 'status' lists it, 'add'/'remove' a target (an ESSID or a BSSID AA:BB:CC:DD:EE:FF), 'clear' empties it. wifi_capture refuses any AP that is not in this list, and an EMPTY list authorizes nothing (fail-closed). 'add' GRANTS authorization and so needs fresh human approval every time — the model cannot self-authorize a target; if the human declines, it is not added. Put only networks you own or have written authorization to test.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["status", "add", "remove", "clear"], "default": "status"},
                     "target": {"type": "string", "description": "ESSID or BSSID (required for add/remove)"}},
@@ -784,10 +935,10 @@ def register(ctx):
     ctx.register_tool(
         name="wifi_capture", toolset="aunda",
         schema={"name": "wifi_capture",
-                "description": "Capture a WPA/WPA2 handshake or PMKID from an AUTHORIZED access point, in the Parallels Kali VM over the passed-through USB adapter. The target BSSID (or ESSID) MUST be in wifi-scope or it is refused; every run needs human approval on the Mac and is audited. Enables monitor mode, auto-detects the channel if omitted, captures for `duration` seconds (bounded, self-terminating), then restores the adapter. `deauth` (default false) sends a few deauth frames to speed the handshake and ALWAYS requires fresh approval — use only against an AP you are authorized to disrupt. Returns whether a handshake/PMKID was captured and the VM-side file paths for wifi_crack.",
+                "description": "Capture a WPA/WPA2 handshake or PMKID from an AUTHORIZED access point, in the Parallels Kali VM over the passed-through USB adapter. The target BSSID (or ESSID) MUST be in wifi-scope or it is refused; every run needs human approval on the Mac and is audited. Enables monitor mode, auto-detects the channel if omitted, captures for `duration` seconds (bounded, self-terminating), then restores the adapter. `deauth` (default false) sends a few deauth frames to speed the handshake and ALWAYS requires fresh approval — use only against an AP you are authorized to disrupt. Returns whether a handshake/PMKID was captured and the VM-side file paths for wifi_crack. It first probes to confirm the BSSID is actually on air: if the address is not seen it returns an error with `bssid_seen_on_air=false` (verify the SSID→BSSID mapping with a scan — do NOT retry with deauth), and it reports the `observed_essid` the BSSID really broadcasts so you can tell a name from an address. If you pass `essid` and no valid `bssid`, it SCANS and resolves the ESSID to its real BSSID + channel itself (the right way — never hand-type a MAC); if the ESSID maps to several BSSIDs (e.g. 2.4/5 GHz radios) it returns them under `resolved` and you pick one.",
                 "parameters": {"type": "object", "properties": {
-                    "bssid": {"type": "string", "description": "target AP MAC AA:BB:CC:DD:EE:FF (required; must be in wifi-scope)"},
-                    "essid": {"type": "string", "description": "target network name (optional; also checked against wifi-scope)"},
+                    "bssid": {"type": "string", "description": "target AP MAC AA:BB:CC:DD:EE:FF (must be in wifi-scope). Optional IF you pass `essid` — then the tool resolves the BSSID by scanning. A user-typed 'Name:MAC' is not proof of the real BSSID"},
+                    "essid": {"type": "string", "description": "target network name; must be in wifi-scope. If given without a valid bssid, the tool scans and resolves it to the real BSSID + channel"},
                     "channel": {"type": "integer", "description": "AP channel; omit to auto-detect"},
                     "duration": {"type": "integer", "minimum": 15, "maximum": 600, "default": 90, "description": "capture seconds"},
                     "deauth": {"type": "boolean", "default": False, "description": "send deauth frames to speed handshake (disruptive; needs fresh approval)"},
@@ -805,7 +956,7 @@ def register(ctx):
                     "wordlist": {"type": "string", "description": "VM path to the wordlist (default ~/wordlists/rockyou.txt); for wordlist/rules"},
                     "rule": {"type": "string", "description": "VM path to a hashcat rule file (default /usr/share/hashcat/rules/best64.rule); for attack='rules'"},
                     "mask": {"type": "string", "description": "hashcat mask for attack='mask', e.g. '?d?d?d?d?d?d?d?d' or '?u?l?l?l?l?d?d?d'"},
-                    "max_runtime": {"type": "integer", "minimum": 30, "maximum": 7200, "default": 600, "description": "max seconds hashcat runs"}},
+                    "max_runtime": {"type": "integer", "minimum": 30, "maximum": 10800, "default": 10800, "description": "max seconds hashcat runs (default 10800 = 180 min)"}},
                     "required": ["capture"],
                     "additionalProperties": False}},
         handler=lambda args, **kw: wifi_crack(ctx, args, **kw))
