@@ -188,6 +188,66 @@ class CrackPlan(unittest.TestCase):
         self.assertEqual(ap._crack_jobdir("deadbeef12ab"), "/tmp/aunda_wifi/crack-deadbeef12ab")
 
 
+class CrackBackend(unittest.TestCase):
+    def test_backend_defaults_to_vm_and_validates(self):
+        self.assertEqual(ap._crack_backend({}), "vm")
+        self.assertEqual(ap._crack_backend({"backend": "mac"}), "mac")
+        self.assertEqual(ap._crack_backend({"backend": "bogus"}), "vm")
+
+    def test_jobdir_is_per_backend(self):
+        self.assertTrue(ap._crack_jobdir("deadbeef", "mac").endswith("/.aunda/crack/crack-deadbeef"))
+        self.assertEqual(ap._crack_jobdir("deadbeef", "vm"), "/tmp/aunda_wifi/crack-deadbeef")
+
+    def test_backend_setup_picks_right_paths_and_binary(self):
+        hc, opts, wl, rule = ap._crack_backend_setup(None, "vm", {})
+        self.assertEqual(hc, "hashcat")
+        self.assertIn("rockyou", wl)
+        self.assertIn("/usr/share/hashcat", rule)
+        hc, opts, wl, rule = ap._crack_backend_setup(None, "mac", {})
+        self.assertEqual(opts, "--backend-ignore-metal")   # OpenCL path (brew Metal kernel is broken)
+        self.assertIn("/opt/homebrew", rule)
+
+    def test_launch_script_parametrizes_hashcat_and_is_cross_platform(self):
+        plan = ap._crack_plan("wordlist", "~/wl", "r", "", [8], None)
+        s = ap._crack_launch_script("/tmp/aunda_wifi/crack-deadbeef12", "/tmp/x.22000", 0, 0, plan,
+                                    None, "/opt/homebrew/bin/hashcat", "--backend-ignore-metal")
+        self.assertIn('HC=/opt/homebrew/bin/hashcat', s)
+        self.assertIn('--backend-ignore-metal', s)
+        self.assertIn('"$HC" -m 22000', s)
+        self.assertIn("command -v setsid", s)              # macOS has no setsid -> fallback branch
+
+    def test_hashrate_parser_sums_units(self):
+        txt = "Speed.#1.: 100.0 H/s\nSpeed.#2.: 1.5 kH/s\nSpeed.#3.: 2.0 MH/s"
+        self.assertEqual(ap._parse_hashrate(txt), 100 + 1500 + 2_000_000)
+        self.assertIsNone(ap._parse_hashrate("no speed here"))
+
+    def test_eta_formatting(self):
+        self.assertEqual(ap._human_eta(5e8 / 1), "infeasible (>10y)")
+        self.assertTrue(ap._human_eta(90).endswith("m") or ap._human_eta(90).endswith("s"))
+        self.assertIsNone(None if ap._human_eta(None) == "unknown" else 1)
+
+    def test_phase_keyspace_math(self):
+        self.assertEqual(ap._phase_keyspace("digits8", 0, 0, 0), 10 ** 8)
+        self.assertEqual(ap._phase_keyspace("phone_th", 0, 0, 0), 10 ** 9)
+        self.assertEqual(ap._phase_keyspace("rules", 1000, 50, 0), 50000)
+        self.assertEqual(ap._phase_keyspace("lower8", 0, 0, 0), 26 ** 8)
+
+    def test_methods_predicts_eta_from_benchmark_over_keyspace(self):
+        # stub the backend exec: report 1 MH/s + a 1000-line wordlist + 10 rules
+        orig = ap._crack_exec
+        canned = ("BENCH:\nSpeed.#1.: 1.0 MH/s\nENDBENCH\nWLN=1000\nRULEN=10\n")
+        ap._crack_exec = lambda ctx, backend, script, timeout: type("P", (), {"stdout": canned, "stderr": ""})()
+        self.addCleanup(lambda: setattr(ap, "_crack_exec", orig))
+        res = ap._crack_methods(None, "mac", "hashcat", "--backend-ignore-metal",
+                                "~/wl", "r", "Jpn", [8], ["wordlist", "digits"])
+        self.assertEqual(res["hashrate_hs"], 1_000_000)
+        self.assertEqual(res["wordlist_lines"], 1000)
+        wl = [m for m in res["methods"] if m["method"] == "wordlist"][0]
+        d8 = [m for m in res["methods"] if m["method"] == "digits8"][0]
+        self.assertEqual(wl["eta_seconds"], 0)             # 1000 / 1e6 < 1s -> int 0
+        self.assertEqual(d8["eta_seconds"], 100)           # 1e8 / 1e6 = 100s
+
+
 class WifiScanPicker(unittest.TestCase):
     CSV = ResolveEssidToBssid.CSV
 

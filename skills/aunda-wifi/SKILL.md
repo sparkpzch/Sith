@@ -65,15 +65,44 @@ fresh approval the first time per target per session.
 - For manual control, use `hcxdumptool -i wlan0 -c <channel>a -w file.pcapng --exitoneapol=3` (root required).
   The `--exitoneapol=3` flag exits on first valid EAPOL M1M2M3; `--exitoneapol=1` exits on PMKID.
 
-## Step 5 — crack offline
-`wifi_crack(action='start', capture=<capture_22000 or capture_cap>, essid=<the picked name>)`. Pass
-the ESSID — it seeds the `essid_seed` phase (keys are often the network name + a suffix, e.g.
-`Jpn2024`). The default `attack='auto'` runs the staged plan (wordlist → rules → essid_seed →
-digits 8/9/10 → phone_th → vendor masks → lower/alnum masks → combinator), ordered by
-cracks-per-second. It runs detached with no time cap by default; poll with
-`wifi_crack(action='status', run_id=...)` and stop anytime with `action='cancel'`. Report the
-recovered ESSID/password, or that it was not cracked and which phases ran. For a known shape you can
-pass a single `attack='mask'` with `mask`, or add the opt-in `mixed9` phase via `phase_order`.
+## Step 5a — ask WHERE to crack: VM (CPU) or Mac (GPU)
+Before cracking, ask the user which backend (do not assume — let them pick):
+- **`vm`** — crack in the Kali VM on CPU. Slow, but self-contained.
+- **`mac`** — copy the capture out to the Mac and crack on its GPU (`hashcat` via OpenCL on the Apple
+  chip). Much faster; the capture still happened in the VM. This is usually the better choice.
+
+The crack is offline, so the backend is purely a speed/where question — the USB Wi-Fi adapter is not
+involved either way.
+
+## Step 5b — ask WHICH method (show predicted times)
+Call `wifi_crack(action='methods', backend=<their pick>, essid=<the picked name>)`. It benchmarks
+that backend's real hashrate and returns each method with its predicted ETA (= keyspace ÷ hashrate).
+Present them as a pick list, e.g.:
+
+```
+เลือกวิธี crack (backend: mac/GPU ~114k H/s):
+o wordlist       rockyou · ~2 นาที
+o wordlist+rules ทุกความยาว+การแปลง · ~2 ชม.
+o essid_seed     คำจากชื่อเน็ต+rules · ~1 วินาที
+o digits 8       เลข 8 หลัก · ~15 นาที
+o phone_th       เบอร์มือถือไทย 10 หลัก · ~2.4 ชม.
+o custom         ใส่ mask เอง
+o Auto (แนะนำ)    ไล่ทุกวิธีตามลำดับให้อัตโนมัติ
+```
+
+The options come straight from the `methods` result — the user selects (no typing a method name).
+Whether that selection renders as an arrow-key menu depends on the front-end; the tool only supplies
+the choices.
+
+## Step 5c — crack offline
+Run the user's pick: `wifi_crack(action='start', backend=<their pick>, capture=<capture_22000 or
+capture_cap>, essid=<the picked name>, attack=<their method, or 'auto'>)`. Pass the ESSID — it seeds
+the `essid_seed` phase (keys are often the network name + a suffix, e.g. `Jpn2024`). `attack='auto'`
+runs the staged plan (wordlist → rules → essid_seed → digits 8/9/10 → phone_th → vendor → lower/alnum
+→ combinator), stopping at the first hit. It runs detached with no time cap by default; poll with
+`wifi_crack(action='status', run_id=..., backend=...)` and stop anytime with `action='cancel'`.
+Report the recovered ESSID/password, or that it was not cracked and which phases ran. For a known
+shape pass a single `attack='mask'` with `mask`, or add the opt-in `mixed9` phase via `phase_order`.
 
 **If `wifi_crack` says "No crackable hash"**: the `.cap` lacks a valid handshake/PMKID. Convert with
 `hcxpcapngtool` to confirm, then re-capture (longer passive, or with deauth if authorized).
