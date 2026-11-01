@@ -36,6 +36,14 @@ INFO_COMMANDS = frozenset((
     "dirname", "basename", "lsusb", "lspci", "lsblk", "dmesg", "iw", "ip", "ifconfig", "iwconfig",
     "rfkill", "searchsploit",
 ))
+# Wi-Fi tooling captures/cracks handshakes — it does NOT reveal a remote product+version to look
+# CVEs up for, so (like the read-only commands) it must never arm or trip the CVE gate. Otherwise a
+# WiFi engagement run via aunda_vm_run (airodump/hcxdumptool/...) demands a pointless CVE lookup and
+# loops. Prefer the dedicated wifi_* tools, but exempt the raw commands too.
+WIFI_COMMANDS = frozenset((
+    "airmon-ng", "airodump-ng", "aireplay-ng", "aircrack-ng", "besside-ng", "wpaclean",
+    "hcxdumptool", "hcxpcapngtool", "hcxhashtool", "hcxpsktool", "wash", "reaver", "bully", "mdk4",
+))
 # Unambiguous help/version flags. `-h` is deliberately NOT here: in many scanners (e.g. nikto)
 # `-h` means host, not help — it is treated as help only when it is the final token (see below).
 _HELP_TOKENS = frozenset(("--help", "--usage", "--version"))
@@ -131,7 +139,7 @@ def _is_informational(args: Any) -> bool:
                                or tokens[i].lstrip("-").isdigit() or tokens[i].startswith("-k")):
         i += 1
     head = tokens[i].rsplit("/", 1)[-1] if i < len(tokens) else ""
-    return head in INFO_COMMANDS
+    return head in INFO_COMMANDS or head in WIFI_COMMANDS
 
 
 def _on_transform_tool_result(tool_name: str = "", args: Any = None,
