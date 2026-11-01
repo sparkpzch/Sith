@@ -46,8 +46,8 @@ config_schema:
     description: Minutes the auto-approve window stays open after a successful sudo unlock. Longer = fewer prompts during one authorized test session (scope + audit still apply). deauth needs fresh approval the first time per target per session, then rides the window. Set lower for tighter per-command oversight.
   crack_phase_order:
     type: str
-    default: "wordlist,rules,digits,vendor,lower,loweralnum,combinator"
-    description: Default phase order for wifi_crack attack='auto'. Ordered by cracks-per-second (dictionary/rules first, exhaustive masks last), not keyspace size. Override per call with the phase_order arg. Tokens -- wordlist, rules, digits, vendor, lower, loweralnum, combinator.
+    default: "wordlist,rules,essid_seed,digits,phone_th,vendor,lower,loweralnum,combinator"
+    description: Default phase order for wifi_crack attack='auto'. Ordered by cracks-per-second (dictionary/rules/essid_seed first, exhaustive masks last), not keyspace size. Override per call with the phase_order arg. Tokens -- wordlist, rules, essid_seed (needs essid), digits (8/9/10), phone_th (10-digit TH mobile), vendor, lower, loweralnum, mixed9 (opt-in, upper+6lower+2digits, huge on CPU), combinator.
   wigle_api_name:
     type: str
     default: ""

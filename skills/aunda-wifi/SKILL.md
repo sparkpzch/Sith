@@ -53,12 +53,30 @@ you whether a handshake/PMKID was caught and the VM-side file path. Leave `deaut
 turn it on if no handshake comes and the user agrees — deauth is disruptive and asks for its own
 fresh approval the first time per target per session.
 
+**Capture quality pitfalls**
+- If `wifi_capture` returns `handshake_captured: true` but `hash22000_ready: false`, the `.cap` file
+  may lack a proper radiotap header or have too many deauth frames. Run `hcxpcapngtool -o out.22000 file.cap`
+  in the VM to verify; if it reports "no hashes written", "missing EAPOL M1", or "too many deauthentication frames",
+  the capture is not crackable.
+- Excessive deauth (thousands of frames) makes the AP reset its EAPOL timer — the handshake becomes invalid.
+  Use `deauth=false` first and wait longer; only enable deauth if no client is present to reconnect naturally.
+- Passive capture fails when zero clients are associated. If `wifi_capture` returns `handshake_captured: false`
+  after the timeout, deauth is the only path — but confirm with the user first.
+- For manual control, use `hcxdumptool -i wlan0 -c <channel>a -w file.pcapng --exitoneapol=3` (root required).
+  The `--exitoneapol=3` flag exits on first valid EAPOL M1M2M3; `--exitoneapol=1` exits on PMKID.
+
 ## Step 5 — crack offline
-`wifi_crack(action='start', capture=<capture_22000 or capture_cap>)`. The default `attack='auto'`
-runs the staged plan (wordlist → rules → 8-digit → vendor masks → broad masks → combinator),
-ordered by cracks-per-second. It runs detached with no time cap by default; poll with
+`wifi_crack(action='start', capture=<capture_22000 or capture_cap>, essid=<the picked name>)`. Pass
+the ESSID — it seeds the `essid_seed` phase (keys are often the network name + a suffix, e.g.
+`Jpn2024`). The default `attack='auto'` runs the staged plan (wordlist → rules → essid_seed →
+digits 8/9/10 → phone_th → vendor masks → lower/alnum masks → combinator), ordered by
+cracks-per-second. It runs detached with no time cap by default; poll with
 `wifi_crack(action='status', run_id=...)` and stop anytime with `action='cancel'`. Report the
-recovered ESSID/password, or that it was not cracked and which phases ran.
+recovered ESSID/password, or that it was not cracked and which phases ran. For a known shape you can
+pass a single `attack='mask'` with `mask`, or add the opt-in `mixed9` phase via `phase_order`.
+
+**If `wifi_crack` says "No crackable hash"**: the `.cap` lacks a valid handshake/PMKID. Convert with
+`hcxpcapngtool` to confirm, then re-capture (longer passive, or with deauth if authorized).
 
 ## Optional — where is it?
 `wifi_locate(bssid=<chosen>)` geolocates the AP via WiGLE (needs a WiGLE key and the target already
