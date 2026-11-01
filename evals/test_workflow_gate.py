@@ -57,6 +57,18 @@ class WorkflowGate(unittest.TestCase):
         self.assertNotIn(SID, wf._pending)
         self.assertIsNone(self.blocked("sudo airodump-ng wlan0"))
 
+    def test_wifi_commands_never_arm_or_get_gated(self):
+        # WiFi capture/crack reveals no product+version for a CVE lookup -> must not trip the gate
+        self.arm("nmap -sV 10.0.0.5")                       # arm the gate first
+        for cmd in ("airodump-ng --bssid AA:BB:CC:DD:EE:FF -c 6 wlan0",
+                    "sudo timeout 60 hcxdumptool -i wlan0 -c 4 -w x.pcapng",
+                    "aireplay-ng --deauth 4 -a AA:BB:CC:DD:EE:FF wlan0",
+                    "aircrack-ng x-01.cap", "hcxpcapngtool -o x.22000 x.cap"):
+            self.assertIsNone(self.blocked(cmd), cmd)       # not blocked by the pending gate
+            wf._pending.clear()
+            self.arm(cmd)
+            self.assertNotIn(SID, wf._pending, cmd)         # and does not arm it either
+
     def test_gate_message_does_not_advertise_a_bypass(self):
         self.assertNotIn("AUNDA_WORKFLOW_SOFT", wf.GATE_MSG)
         self.assertIn("Do NOT", wf.GATE_MSG)
