@@ -112,5 +112,66 @@ class BssidFromWifiAddr(unittest.TestCase):
         self.assertEqual(ap._same_router_aps(None, "58:d3:12:ad:4d:2b"), [])
 
 
+class CrackPlan(unittest.TestCase):
+    def test_auto_order_is_cracks_per_second_not_keyspace(self):
+        plan = [n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", 8, None)]
+        # dictionary/rules come before any brute mask; exhaustive a-z/alnum are last
+        self.assertLess(plan.index("wordlist"), plan.index("digits8"))
+        self.assertLess(plan.index("rules"), plan.index("lower8"))
+        self.assertLess(plan.index("digits8"), plan.index("lower8"))
+        self.assertIn("combinator", plan)
+
+    def test_digit_mask_floored_at_wpa2_minimum(self):
+        # a 4-digit secret can never match a WPA2 handshake (min 8) -> floored, not run as ?d*4
+        plan = ap._crack_plan("auto", "~/wl", "r", "", 4, ["digits"])
+        self.assertEqual([n for n, _ in plan], ["digits8"])
+
+    def test_single_mode_is_one_phase(self):
+        self.assertEqual([n for n, _ in ap._crack_plan("mask", "~/wl", "r", "?d?d?d?d?d?d?d?d", 8, None)], ["mask"])
+        self.assertEqual(ap._crack_plan("mask", "~/wl", "r", "", 8, None), [])  # mask mode needs a mask
+
+    def test_driver_is_detached_bounded_and_stops_on_crack(self):
+        plan = ap._crack_plan("auto", "~/wordlists/rockyou.txt", "/usr/share/hashcat/rules/best64.rule", "", 8, None)
+        s = ap._crack_launch_script("/tmp/aunda_wifi/crack-deadbeef12", "/tmp/x-01.cap", 0, 3600, plan)
+        self.assertIn("setsid nohup bash", s)                 # survives the SSH call
+        self.assertIn("--runtime $RT", s)                     # honours the (optional) budget
+        self.assertIn('echo cracked > "$JOB/state"', s)       # first hit stops the plan
+        self.assertIn("-m 22000", s)
+
+    def test_wordlist_tilde_expands_in_vm(self):
+        # a leading ~/ must become $HOME/ in-VM, not a frozen literal, yet still be injection-safe
+        _, spec = ap._crack_plan("wordlist", "~/wordlists/rockyou.txt", "r", "", 8, None)[0]
+        self.assertIn('"$HOME"/', spec)
+        self.assertNotIn("'~/wordlists", spec)
+
+    def test_jobdir_rejects_path_injection(self):
+        self.assertIsNone(ap._crack_jobdir("../../etc/passwd"))
+        self.assertIsNone(ap._crack_jobdir(""))
+        self.assertEqual(ap._crack_jobdir("deadbeef12ab"), "/tmp/aunda_wifi/crack-deadbeef12ab")
+
+
+class WifiLocateGate(unittest.TestCase):
+    def setUp(self):
+        self.orig = ap._wifi_scope
+        self.addCleanup(lambda: setattr(ap, "_wifi_scope", self.orig))
+
+    def test_refuses_bssid_not_in_scope(self):
+        ap._wifi_scope = lambda: set()  # empty scope authorizes nothing
+        res = json.loads(ap.wifi_locate(ctx=None, args={"bssid": "AC:07:75:16:DB:FA"}))
+        self.assertIn("wifi-scope", res.get("error", ""))
+
+    def test_refuses_offline_mode(self):
+        ap._wifi_scope = lambda: {"ac:07:75:16:db:fa"}
+        orig_mode = ap._external_mode
+        ap._external_mode = lambda ctx: "off"
+        self.addCleanup(lambda: setattr(ap, "_external_mode", orig_mode))
+        res = json.loads(ap.wifi_locate(ctx=None, args={"bssid": "AC:07:75:16:DB:FA"}))
+        self.assertIn("off", res.get("error", "").lower())
+
+    def test_rejects_non_bssid(self):
+        res = json.loads(ap.wifi_locate(ctx=None, args={"bssid": "Jpn"}))
+        self.assertIn("BSSID", res.get("error", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

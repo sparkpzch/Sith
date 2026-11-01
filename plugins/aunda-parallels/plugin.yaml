@@ -9,6 +9,7 @@ provides_tools:
   - wifi_scope
   - wifi_capture
   - wifi_crack
+  - wifi_locate
 config_schema:
   vm:
     type: str
@@ -41,4 +42,16 @@ config_schema:
   autoapprove_ttl:
     type: int
     default: 180
-    description: Minutes the auto-approve window stays open after a successful sudo unlock. Longer = fewer prompts during one authorized test session (scope + audit still apply, and deauth still needs fresh approval every time). Set lower for tighter per-command oversight.
+    description: Minutes the auto-approve window stays open after a successful sudo unlock. Longer = fewer prompts during one authorized test session (scope + audit still apply). deauth needs fresh approval the first time per target per session, then rides the window. Set lower for tighter per-command oversight.
+  crack_phase_order:
+    type: str
+    default: "wordlist,rules,digits,vendor,lower,loweralnum,combinator"
+    description: Default phase order for wifi_crack attack='auto'. Ordered by cracks-per-second (dictionary/rules first, exhaustive masks last), not keyspace size. Override per call with the phase_order arg. Tokens -- wordlist, rules, digits, vendor, lower, loweralnum, combinator.
+  wigle_api_name:
+    type: str
+    default: ""
+    description: WiGLE API name (the "API Name", not your username) for wifi_locate. Also readable from env WIGLE_API_NAME. Free at wigle.net -> Account -> Show my token.
+  wigle_api_token:
+    type: str
+    default: ""
+    description: WiGLE API token for wifi_locate. Also readable from env WIGLE_API_TOKEN. Alternatively set WIGLE_API_KEY='name:token'. Empty = wifi_locate reports creds-missing instead of running.

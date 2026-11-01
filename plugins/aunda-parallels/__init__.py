@@ -14,11 +14,14 @@ The same three controls as the Docker plugin always apply, in this order:
      prompt where one is available (CLI / registered callback); where it is not, it silently falls
      back to the normal approval popup — no hang, no re-nag. Set autoapprove_default=false to skip
      the sudo unlock. Either way approval skips only the prompt — scope and audit still apply, and
-     wifi deauth always needs fresh approval (a unique rule each time). The window is the shared
-     ~/.aunda/autoapprove token (also set by aunda_autoapprove).
+     wifi deauth needs fresh approval the first time per target per session (then it rides the open
+     window). The window is the shared ~/.aunda/autoapprove token (also set by aunda_autoapprove).
+     wifi_crack is offline (reads a local capture, no radio, no target traffic): it runs unprompted
+     and as ONE detached job, not one approval per crack phase.
   3. AUDIT — every attempt (run, denied, blocked) is appended to <artifacts>/audit.jsonl.
 The VM name, ssh target and key come from config/env, never from the model, so these tools can
 only ever reach the configured Kali VM."""
+import base64
 import json
 import os
 import re
@@ -26,6 +29,9 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -193,6 +199,12 @@ def _autoapprove_left():
 # Sessions that declined the one-time auto-unlock this process — so we never re-prompt the
 # sudo dialog on every command; they fall back to the normal per-command approval instead.
 _autoapprove_declined: set = set()
+
+# (session_id, bssid) pairs for which a human already approved deauth this session. deauth stays
+# gated — but only ONCE per target per authorized session, not on every single capture call.
+# Honoured only while the auto-approve window is open; a new target or a new/expired session
+# re-prompts. This trims the repeated-consent nag without weakening the real disruption gate.
+_deauth_approved: set = set()
 
 
 def _autoapprove_ttl(ctx):
@@ -714,10 +726,19 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
                 f"channel={channel or 'auto'} duration={duration}s deauth={'ON' if deauth else 'off'}"
                 f"{' client=' + client if client else ''}. {why}")
         synth_cmd = f"wifi_capture {bssid} dur={duration} deauth={deauth}"
-        # deauth is disruptive: ALWAYS require fresh human approval (never the auto-approve window).
-        # A unique rule_key per call means [s]ession/[a]lways can't suppress the next deauth prompt.
+        # deauth is disruptive, so it stays gated by a FRESH human approval — but only once per
+        # (session, BSSID) while the auto-approve window is open, not on every capture of the same
+        # authorized AP. A new target, or a new/expired session, prompts again. A unique rule_key
+        # means [s]ession/[a]lways can never silently suppress the first deauth on a target.
         if deauth:
-            mode = "manual" if ask_once(synth_cmd, desc, rule_key=f"wifi_deauth:{uuid.uuid4().hex}") else None
+            dkey = (session_id, bssid.lower())
+            if dkey in _deauth_approved and _autoapprove_left() > 0:
+                mode = "auto"
+            elif ask_once(synth_cmd, desc, rule_key=f"wifi_deauth:{uuid.uuid4().hex}"):
+                mode = "manual"
+                _deauth_approved.add(dkey)
+            else:
+                mode = None
         elif _autoapprove_left() > 0:
             mode = "auto"
         elif _autoapprove_default(ctx) and _unlock_autoapprove(ctx, session_id):
@@ -787,105 +808,370 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
 
 
 # ---- wifi: offline crack (no radio) --------------------------------------------------------
+# WPA2-PSK validates a passphrase OFFLINE and all-or-nothing (PBKDF2-HMAC-SHA1, 4096 iterations,
+# salted with the ESSID), so there is no per-character timing signal to exploit and raw brute
+# force is the LEAST efficient use of time. The staged "auto" plan therefore runs the phases that
+# crack the most keys per second first (wordlist, then rules), then high-probability masks
+# (8-digit, vendor/ISP defaults), and treats exhaustive a-z/a-z0-9 as a last, GPU-only resort.
+# Phases run detached in the VM (survive the SSH call), so a crack can run with no time cap and be
+# polled/cancelled — see wifi_crack(action=...). Cracking needs no root, so no sudo here.
 
-def _crack_script(cap, wordlist, max_runtime, attack, rule, mask):
-    """hashcat -m 22000 with three attack modes:
-      wordlist  -a 0 <wordlist>                     (dictionary)
-      rules     -a 0 -r <rule> <wordlist>           (dictionary + mutation rules)
-      mask      -a 3 <mask>                          (brute-force a character pattern)
-    All bounded by --runtime. Cracking needs no root, so no sudo here."""
-    tpl = r'''
-set +e
-CAP=@CAP@; WL=@WL@; MAX=@MAX@; ATTACK=@ATTACK@; RULE=@RULE@; MASK=@MASK@
+# A WPA2 passphrase is 8-63 chars by standard, so a pure-digit mask shorter than 8 can never match
+# an offline handshake (a 4-digit secret is a WPS PIN — a different, online attack). Floor at 8.
+_WPA2_MIN_LEN = 8
+_DEFAULT_PHASE_ORDER = ["wordlist", "rules", "digits", "vendor", "lower", "loweralnum", "combinator"]
+# Common consumer-router default-key shapes, attacked as masks (uppercase hex is the frequent one).
+_HEX_UPPER = "0123456789ABCDEF"
+
+
+def _vm_token(p):
+    """A shell token for a VM-side path that stays injection-safe AND lets a leading `~/` expand to
+    the VM user's home (shlex.quote alone would freeze the tilde as a literal)."""
+    p = p or ""
+    if p == "~":
+        return '"$HOME"'
+    if p.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(p[2:])
+    return shlex.quote(p)
+
+
+def _crack_specs(token, wordlist, rule, mask, digit_len):
+    """Map a phase-order token to one or more hashcat attack specs. Each spec is the argv AFTER
+    `hashcat -m 22000 <opts>`: charset flags, `-a <mode>`, the literal `"$H"` (bash expands it in
+    the driver), then the positional dict/mask. Every dynamic token is made injection-safe here
+    (paths via _vm_token, masks via shlex.quote) so the generated driver line is safe."""
+    q = shlex.quote
+    wl = _vm_token(wordlist)
+    dl = max(_WPA2_MIN_LEN, min(int(digit_len or _WPA2_MIN_LEN), 16))
+    if token == "wordlist":
+        return [("wordlist", f'-a 0 "$H" {wl}')]
+    if token == "rules":
+        return [("rules", f'-a 0 -r {_vm_token(rule)} "$H" {wl}')]
+    if token == "digits":
+        return [(f"digits{dl}", f'-a 3 "$H" {q("?d" * dl)}')]
+    if token == "vendor":
+        return [("vendor_hex10", f'-1 {q(_HEX_UPPER)} -a 3 "$H" {q("?1" * 10)}'),
+                ("vendor_hex8", f'-1 {q(_HEX_UPPER)} -a 3 "$H" {q("?1" * 8)}'),
+                ("vendor_upper8", f'-a 3 "$H" {q("?u" * 8)}')]
+    if token == "lower":
+        return [("lower8", f'-a 3 "$H" {q("?l" * 8)}')]
+    if token == "loweralnum":
+        return [("loweralnum8", f'-1 {q("?l?d")} -a 3 "$H" {q("?1" * 8)}')]
+    if token == "combinator":
+        return [("combinator", f'-a 1 "$H" {wl} {wl}')]
+    if token == "mask":
+        return [("mask", f'-a 3 "$H" {q(mask)}')] if mask else []
+    return []
+
+
+def _crack_plan(attack, wordlist, rule, mask, digit_len, phase_order):
+    """The ordered [(name, spec)] the driver will run. attack='auto' expands phase_order; a single
+    attack mode yields just that one phase."""
+    if attack == "auto":
+        tokens = phase_order or _DEFAULT_PHASE_ORDER
+    else:
+        tokens = [attack]
+    plan = []
+    for tok in tokens:
+        plan.extend(_crack_specs(tok, wordlist, rule, mask, digit_len))
+    return plan
+
+
+def _crack_launch_script(jobdir, cap, total_budget, phase_cap, plan):
+    """Write a detached driver into the VM and start it with setsid+nohup so it outlives the SSH
+    call. The driver runs the plan in order, stops at the first cracked key, and distributes
+    total_budget (0 = unlimited) across phases with an optional per-phase cap (0 = none)."""
+    calls = "\n".join(f'phase {shlex.quote(name)} {spec}' for name, spec in plan)
+    driver = r'''set +e
+JOB=@JOB@
+CAP=@CAP@
+TB=@TB@
+PC=@PC@
 case "$CAP" in
   *.22000) H="$CAP" ;;
-  *) H="${CAP%.*}.22000"; hcxpcapngtool -o "$H" "$CAP" >/dev/null 2>&1 ;;
+  *) H="$JOB/hash.22000"; hcxpcapngtool -o "$H" "$CAP" >/dev/null 2>&1 ;;
 esac
-if [ ! -s "$H" ]; then echo "NOHASH"; exit 0; fi
-case "$ATTACK" in
-  mask)
-    if [ -z "$MASK" ]; then echo "NOMASK"; exit 0; fi
-    hashcat -m 22000 -a 3 --runtime "$MAX" "$H" "$MASK" >/dev/null 2>&1 ;;
-  rules)
-    if [ ! -s "$WL" ]; then echo "NOWORDLIST=$WL"; exit 0; fi
-    if [ ! -s "$RULE" ]; then echo "NORULE=$RULE"; exit 0; fi
-    hashcat -m 22000 -a 0 -r "$RULE" --runtime "$MAX" "$H" "$WL" >/dev/null 2>&1 ;;
-  *)
-    if [ ! -s "$WL" ]; then echo "NOWORDLIST=$WL"; exit 0; fi
-    hashcat -m 22000 -a 0 --runtime "$MAX" "$H" "$WL" >/dev/null 2>&1 ;;
-esac
-echo "SHOW:"
-hashcat -m 22000 "$H" --show 2>/dev/null | head -10
-echo "ENDSHOW"
+echo "$H" > "$JOB/hashpath"
+if [ ! -s "$H" ]; then echo NOHASH > "$JOB/state"; exit 0; fi
+POT="$JOB/pot"; OUT="$JOB/cracked.txt"; : > "$JOB/log"
+echo running > "$JOB/state"
+START=$(date +%s)
+phase(){
+  [ "$(cat "$JOB/state" 2>/dev/null)" = running ] || return 0
+  NAME="$1"; shift
+  echo "$NAME" > "$JOB/phase"
+  RT=0
+  if [ "$TB" -gt 0 ]; then EL=$(( $(date +%s) - START )); RT=$(( TB - EL )); if [ "$RT" -le 0 ]; then echo done > "$JOB/state"; return 0; fi; fi
+  if [ "$PC" -gt 0 ] && { [ "$RT" -eq 0 ] || [ "$PC" -lt "$RT" ]; }; then RT="$PC"; fi
+  RTF=""; [ "$RT" -gt 0 ] && RTF="--runtime $RT"
+  echo "=== phase $NAME runtime=${RT} ===" >> "$JOB/log"
+  hashcat -m 22000 --potfile-path "$POT" -o "$OUT" --quiet $RTF "$@" >> "$JOB/log" 2>&1
+  if hashcat -m 22000 --potfile-path "$POT" "$H" --show 2>/dev/null | grep -q ':'; then echo cracked > "$JOB/state"; fi
+}
+@CALLS@
+[ "$(cat "$JOB/state" 2>/dev/null)" = running ] && echo done > "$JOB/state"
+exit 0
 '''
-    repl = {"@CAP@": shlex.quote(cap), "@WL@": shlex.quote(wordlist), "@MAX@": shlex.quote(str(max_runtime)),
-            "@ATTACK@": shlex.quote(attack), "@RULE@": shlex.quote(rule), "@MASK@": shlex.quote(mask or "")}
-    for k, v in repl.items():
-        tpl = tpl.replace(k, v)
-    return tpl
+    for k, v in {"@JOB@": shlex.quote(jobdir), "@CAP@": _vm_token(cap), "@TB@": str(int(total_budget)),
+                 "@PC@": str(int(phase_cap)), "@CALLS@": calls}.items():
+        driver = driver.replace(k, v)
+    jq = shlex.quote(jobdir)
+    launch = ("set +e\n"
+              f"mkdir -p {jq}\n"
+              f"cat > {jq}/driver.sh <<'AUNDA_DRIVER_EOF'\n{driver}\nAUNDA_DRIVER_EOF\n"
+              f"cd {jq}\n"
+              f"setsid nohup bash {jq}/driver.sh </dev/null >/dev/null 2>&1 &\n"
+              f"echo $! > {jq}/pgid\n"
+              "echo STARTED\n")
+    return launch
+
+
+def _parse_show(block):
+    """hashcat -m 22000 --show lines (HASH*...:ap_mac:sta_mac:ESSID:PASSWORD) -> [{essid,password}]."""
+    keys = []
+    for line in block:
+        line = line.strip()
+        if ":" not in line:
+            continue
+        parts = line.split(":")
+        if len(parts) >= 2:
+            keys.append({"essid": parts[-2], "password": parts[-1]})
+    return keys
+
+
+def _crack_jobdir(run_id):
+    if not re.fullmatch(r"[0-9a-f]{6,32}", run_id or ""):
+        return None
+    return f"{_WIFI_CAP_DIR}/crack-{run_id}"
+
+
+def _crack_status_script(jobdir):
+    jq = shlex.quote(jobdir)
+    return (f'JOB={jq}\n'
+            f'echo "STATE=$(cat "$JOB/state" 2>/dev/null)"\n'
+            f'echo "PHASE=$(cat "$JOB/phase" 2>/dev/null)"\n'
+            f'PG=$(cat "$JOB/pgid" 2>/dev/null)\n'
+            f'if [ -n "$PG" ] && kill -0 -"$PG" 2>/dev/null; then echo "ALIVE=yes"; else echo "ALIVE=no"; fi\n'
+            f'H=$(cat "$JOB/hashpath" 2>/dev/null)\n'
+            f'echo "SHOW:"\n'
+            f'[ -n "$H" ] && hashcat -m 22000 --potfile-path "$JOB/pot" "$H" --show 2>/dev/null | head -10\n'
+            f'echo "ENDSHOW"\n'
+            f'echo "LOGTAIL:"; tail -4 "$JOB/log" 2>/dev/null; echo "ENDLOG"\n')
+
+
+def _crack_read_status(ctx, jobdir, timeout=30):
+    proc = _ssh_exec(ctx, _crack_status_script(jobdir), timeout)
+    sout = proc.stdout or ""
+    fields, show, grab_show = {}, [], False
+    for line in sout.splitlines():
+        if line.strip() == "SHOW:":
+            grab_show = True
+            continue
+        if line.strip() == "ENDSHOW":
+            grab_show = False
+            continue
+        if grab_show:
+            show.append(line)
+        elif "=" in line and line.split("=", 1)[0] in ("STATE", "PHASE", "ALIVE"):
+            k, v = line.split("=", 1)
+            fields[k] = v.strip()
+    return fields, _parse_show(show), sout
 
 
 def wifi_crack(ctx, args, session_id="", **kwargs):
-    """Offline crack a captured handshake/PMKID (.cap or .22000 in the VM) with hashcat -m 22000
-    against a wordlist (default ~/wordlists/rockyou.txt). No radio; runs in the VM over SSH."""
+    """Offline-crack a captured handshake/PMKID detached in the VM (no radio, no root). Staged
+    `auto` plan by default; runtime can be unlimited and the job can be polled or cancelled."""
+    action = (args.get("action") or "start").strip().lower()
+    if action not in ("start", "status", "cancel"):
+        action = "start"
+
+    # ---- poll an existing detached job ----
+    if action in ("status", "cancel"):
+        run_id = (args.get("run_id") or "").strip().lower()
+        jobdir = _crack_jobdir(run_id)
+        if not jobdir:
+            return json.dumps({"error": "status/cancel needs the run_id returned by action='start'."})
+        ok_vm, detail = _vm_reachable(ctx)
+        if not ok_vm:
+            return json.dumps({"error": f"Kali VM unreachable — {detail}", "run_id": run_id})
+        if action == "cancel":
+            jq = shlex.quote(jobdir)
+            _ssh_exec(ctx, (f'PG=$(cat {jq}/pgid 2>/dev/null); [ -n "$PG" ] && kill -TERM -"$PG" 2>/dev/null; '
+                            f'echo canceled > {jq}/state; echo CANCELED'), 30)
+            _audit(ctx, {"ts": time.time(), "run_id": run_id, "session_id": session_id,
+                         "event": "wifi_crack", "status": "canceled"})
+            return json.dumps({"run_id": run_id, "state": "canceled",
+                               "message": "Crack job signalled to stop."})
+        fields, keys, raw = _crack_read_status(ctx, jobdir)
+        return json.dumps({"run_id": run_id, "state": fields.get("STATE") or "unknown",
+                           "phase": fields.get("PHASE") or None, "alive": fields.get("ALIVE") == "yes",
+                           "cracked": bool(keys), "keys": keys, "raw_tail": raw.strip()[-400:]},
+                          ensure_ascii=False)
+
+    # ---- start a new detached job ----
     run_id = uuid.uuid4().hex[:12]
     try:
         cap = (args.get("capture") or "").strip()
         wordlist = (args.get("wordlist") or "~/wordlists/rockyou.txt").strip()
-        max_runtime = max(30, min(int(args.get("max_runtime", 10800)), 10800))  # default/ceiling 180 min
-        attack = (args.get("attack") or "wordlist").strip().lower()
-        if attack not in ("wordlist", "rules", "mask"):
-            attack = "wordlist"
         rule = (args.get("rule") or "/usr/share/hashcat/rules/best64.rule").strip()
         mask = (args.get("mask") or "").strip()
+        digit_len = args.get("digit_len", _WPA2_MIN_LEN)
+        attack = (args.get("attack") or "auto").strip().lower()
+        if attack not in ("auto", "wordlist", "rules", "mask", "combinator"):
+            attack = "auto"
+        # runtime: 0 (or unset) = UNLIMITED total; any positive value is a cap (min 30s), no ceiling.
+        max_runtime = int(args.get("max_runtime", 0) or 0)
+        if max_runtime < 0:
+            max_runtime = 0
+        elif 0 < max_runtime < 30:
+            max_runtime = 30
+        # per-phase cap keeps a staged/unlimited run moving past an infeasible phase; 0 = none.
+        phase_runtime = int(args.get("phase_runtime", 3600) or 0)
+        if phase_runtime < 0:
+            phase_runtime = 0
+        initial_wait = max(0, min(int(args.get("initial_wait", 15) or 0), 120))
+        order = args.get("phase_order")
+        if isinstance(order, str):
+            order = [t.strip() for t in re.split(r"[,\s]+", order) if t.strip()]
         if not cap:
             return json.dumps({"error": "capture (path to a .cap or .22000 in the VM) is required", "run_id": run_id})
         if attack == "mask" and not mask:
             return json.dumps({"error": "attack='mask' needs a `mask`, e.g. '?d?d?d?d?d?d?d?d' (8 digits) or "
-                               "'?u?l?l?l?l?l?d?d'. Note: WPA2 brute-force is only feasible for short/patterned keys.",
+                               "'?u?l?l?l?l?l?d?d'. WPA2 brute-force is only feasible for short/patterned keys.",
                                "run_id": run_id})
+        plan = _crack_plan(attack, wordlist, rule, mask, digit_len, order)
+        if not plan:
+            return json.dumps({"error": f"no crack phases resolved for attack='{attack}'", "run_id": run_id})
         ok_vm, detail = _vm_reachable(ctx)
         if not ok_vm:
             return json.dumps({"error": f"Kali VM unreachable — not run. {detail}", "run_id": run_id})
 
-        proc = _ssh_exec(ctx, _crack_script(cap, wordlist, max_runtime, attack, rule, mask), max_runtime + 60)
-        sout = proc.stdout or ""
-        if "NOHASH" in sout:
-            return json.dumps({"error": f"No crackable hash from {cap} (no handshake/PMKID captured?).", "run_id": run_id})
-        if "NOWORDLIST" in sout:
-            return json.dumps({"error": f"Wordlist not found in the VM: {wordlist}", "run_id": run_id})
-        if "NORULE" in sout:
-            return json.dumps({"error": f"Rule file not found in the VM: {rule}", "run_id": run_id})
-        if "NOMASK" in sout:
-            return json.dumps({"error": "mask attack needs a valid mask", "run_id": run_id})
-        cracked = []
-        grab = False
-        for line in sout.splitlines():
-            if line.strip() == "SHOW:":
-                grab = True
-                continue
-            if line.strip() == "ENDSHOW":
+        jobdir = f"{_WIFI_CAP_DIR}/crack-{run_id}"
+        launch = _crack_launch_script(jobdir, cap, max_runtime, phase_runtime, plan)
+        proc = _ssh_exec(ctx, launch, 45)
+        if "STARTED" not in (proc.stdout or ""):
+            return json.dumps({"error": "could not launch the crack job in the VM.",
+                               "run_id": run_id, "detail": (proc.stderr or proc.stdout or "").strip()[-300:]})
+
+        # Briefly poll so an instant wordlist hit (or a missing-hash error) comes back in this call;
+        # long runs return 'running' and are polled later with action='status'.
+        fields, keys, raw = {}, [], ""
+        deadline = time.time() + initial_wait
+        while True:
+            fields, keys, raw = _crack_status(ctx, jobdir)
+            if fields.get("STATE") in ("cracked", "done", "canceled", "NOHASH") or time.time() >= deadline:
                 break
-            if grab and ":" in line:
-                cracked.append(line.strip())
-        # 22000 --show format: HASH*...:ap_mac:sta_mac:ESSID:PASSWORD
-        keys = []
-        for c in cracked:
-            parts = c.split(":")
-            if len(parts) >= 2:
-                keys.append({"essid": parts[-2], "password": parts[-1]})
+            time.sleep(min(5, max(1, initial_wait // 3)))
+        state = fields.get("STATE") or "running"
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_crack", "capture": cap,
-                  "attack": attack, "wordlist": wordlist if attack != "mask" else None,
-                  "rule": rule if attack == "rules" else None, "mask": mask if attack == "mask" else None,
-                  "max_runtime": max_runtime, "backend": "parallels",
-                  "cracked": bool(keys), "keys": keys, "ts": time.time(), "raw_tail": sout.strip()[-400:]}
+                  "attack": attack, "phases": [n for n, _ in plan], "wordlist": wordlist,
+                  "max_runtime": max_runtime or "unlimited", "phase_runtime": phase_runtime or "none",
+                  "backend": "parallels", "jobdir": jobdir, "state": state, "phase": fields.get("PHASE") or None,
+                  "cracked": bool(keys), "keys": keys, "ts": time.time()}
+        if state == "NOHASH":
+            record["error"] = f"No crackable hash from {cap} (no handshake/PMKID captured?)."
+        elif state == "running":
+            record["message"] = ("Crack running detached in the VM. Poll with "
+                                  f"wifi_crack(action='status', run_id='{run_id}'), or stop with action='cancel'.")
         _save_artifact(ctx, session_id, record)
         _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session_id": session_id, "event": "wifi_crack",
-                     "capture": cap, "cracked": bool(keys)})
+                     "capture": cap, "state": state, "cracked": bool(keys)})
         return json.dumps(record, ensure_ascii=False)
     except subprocess.TimeoutExpired:
-        return json.dumps({"error": "crack timed out at the transport layer; it may still be running in the VM.",
-                           "run_id": run_id})
+        return json.dumps({"error": "transport timed out launching the crack; check the VM.", "run_id": run_id})
+    except Exception as exc:
+        return json.dumps({"error": str(exc), "run_id": run_id})
+
+
+# alias used by wifi_crack's start poll (kept short at the call sites)
+def _crack_status(ctx, jobdir):
+    return _crack_read_status(ctx, jobdir)
+
+
+# ---- wifi: geolocate an authorized BSSID (WiGLE) -------------------------------------------
+# Look up the physical location of a BSSID from WiGLE's wardriving database. Gated the same way as
+# capture: the BSSID must already be in wifi-scope, so this cannot geolocate an arbitrary MAC — a
+# privacy guard, not just an auth one. Honours the external-data mode (off = refuse, like cve_lookup).
+
+def _external_mode(ctx):
+    m = (os.environ.get("AUNDA_EXTERNAL") or "").strip().lower()
+    if not m:
+        try:
+            m = Path(os.path.expanduser("~/.aunda/external")).read_text().strip().lower()
+        except Exception:
+            m = ""
+    return m or "full"
+
+
+def _wigle_creds(ctx):
+    def cfg(k):
+        try:
+            return (ctx.get_config(k, default="") if ctx else "") or ""
+        except Exception:
+            return ""
+    name = (cfg("wigle_api_name") or os.environ.get("WIGLE_API_NAME") or "").strip()
+    token = (cfg("wigle_api_token") or os.environ.get("WIGLE_API_TOKEN") or "").strip()
+    if not (name and token):
+        combo = (cfg("wigle_api_key") or os.environ.get("WIGLE_API_KEY") or "").strip()
+        if ":" in combo:
+            name, token = (p.strip() for p in combo.split(":", 1))
+    return name, token
+
+
+def _wigle_lookup(name, token, bssid, timeout=20):
+    url = "https://api.wigle.net/api/v2/network/search?" + urllib.parse.urlencode({"netid": bssid.upper()})
+    auth = base64.b64encode(f"{name}:{token}".encode()).decode()
+    req = urllib.request.Request(url, headers={"Authorization": f"Basic {auth}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def wifi_locate(ctx, args, session_id="", **kwargs):
+    """Geolocate an AUTHORIZED BSSID (must be in wifi-scope) via the WiGLE API. Returns lat/long +
+    a map link, or a clear reason it could not (out of scope, offline mode, no creds, not found)."""
+    run_id = uuid.uuid4().hex[:12]
+    try:
+        bssid = (args.get("bssid") or "").strip()
+        if not _is_bssid(bssid):
+            return json.dumps({"error": "give a BSSID AA:BB:CC:DD:EE:FF to locate.", "run_id": run_id})
+        ok_auth, why = _wifi_authorized(bssid, "")
+        if not ok_auth:
+            _audit(ctx, {"ts": time.time(), "run_id": run_id, "session": session_id, "event": "wifi_locate",
+                         "bssid": bssid, "mode": "blocked", "reason": why})
+            return json.dumps({"error": f"Out of wifi-scope — not looked up. {why} (geolocation is for "
+                               "authorized targets only).", "run_id": run_id})
+        if _external_mode(ctx) == "off":
+            return json.dumps({"error": "external-data mode is 'off' (offline) — wifi_locate needs an online "
+                               "lookup. Use it only in an authorized, online engagement (cve/full mode).",
+                               "run_id": run_id})
+        name, token = _wigle_creds(ctx)
+        if not (name and token):
+            return json.dumps({"error": "WiGLE API credentials not set. Put WIGLE_API_NAME + WIGLE_API_TOKEN "
+                               "(or WIGLE_API_KEY='name:token') in env/config — get them free at wigle.net "
+                               "(Account → Show my token).", "run_id": run_id})
+        try:
+            data = _wigle_lookup(name, token, bssid)
+        except urllib.error.HTTPError as he:
+            hint = {401: "bad WiGLE credentials", 429: "WiGLE rate/quota limit reached"}.get(he.code,
+                                                                                             f"HTTP {he.code}")
+            return json.dumps({"error": f"WiGLE lookup failed: {hint}.", "run_id": run_id})
+        except Exception as ne:
+            return json.dumps({"error": f"WiGLE lookup error: {ne}", "run_id": run_id})
+        results = [r for r in (data.get("results") or []) if r.get("trilat") is not None]
+        record = {"run_id": run_id, "session_id": session_id, "event": "wifi_locate", "bssid": bssid,
+                  "source": "wigle", "found": bool(results), "ts": time.time()}
+        if results:
+            r = results[0]
+            lat, lon = r.get("trilat"), r.get("trilong")
+            record.update({"lat": lat, "lon": lon, "observed_essid": r.get("ssid"),
+                           "last_seen": r.get("lastupdt"),
+                           "map_url": f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=18/{lat}/{lon}"})
+        else:
+            record["message"] = "BSSID not present in WiGLE's database (never wardriven, or too new)."
+        _save_artifact(ctx, session_id, record)
+        _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session_id": session_id, "event": "wifi_locate",
+                     "bssid": bssid, "found": bool(results)})
+        return json.dumps(record, ensure_ascii=False)
     except Exception as exc:
         return json.dumps({"error": str(exc), "run_id": run_id})
 
@@ -949,14 +1235,29 @@ def register(ctx):
     ctx.register_tool(
         name="wifi_crack", toolset="aunda",
         schema={"name": "wifi_crack",
-                "description": "Offline-crack a captured WPA handshake/PMKID (a .cap or .22000 file in the VM, from wifi_capture) with hashcat -m 22000. No radio needed; runs in the VM over SSH, bounded by max_runtime. Three attack modes: 'wordlist' (dictionary, default, uses ~/wordlists/rockyou.txt), 'rules' (dictionary + mutation rules, default best64.rule — catches common variations), 'mask' (brute-force a character pattern via `mask`, e.g. '?d?d?d?d?d?d?d?d' for 8 digits or a known ISP default pattern). Note: full WPA2 brute-force of a strong random key is NOT feasible on CPU; masks only help for short/patterned keys. Returns the recovered ESSID/password if found. Only run on captures from networks you are authorized to test.",
+                "description": "Offline-crack a captured WPA handshake/PMKID (a .cap or .22000 file in the VM, from wifi_capture) with hashcat -m 22000. No radio, no root. Runs DETACHED in the VM so it survives the call: action='start' (default) launches it and returns a run_id; action='status' polls it (state/phase/cracked keys); action='cancel' stops it. attack='auto' (default) runs a staged plan ordered by cracks-per-second — wordlist → wordlist+rules → 8-digit mask → vendor/ISP default masks → lowercase/alnum masks → combinator — stopping at the first hit; or pick a single mode: 'wordlist', 'rules', 'mask' (needs `mask`), 'combinator'. IMPORTANT ordering reasons: WPA2 validates offline and all-or-nothing (PBKDF2, slow), so wordlists/rules crack far more per second than raw brute force, and a pure-digit mask shorter than 8 can NEVER match (WPA2 keys are ≥8 chars; a 4-digit secret is a WPS PIN, a different online attack). max_runtime=0 means UNLIMITED (there is no 180-min ceiling); any positive value caps total seconds. phase_runtime caps each phase so a staged/unlimited run keeps moving past an infeasible brute phase. Only run on captures from networks you are authorized to test.",
                 "parameters": {"type": "object", "properties": {
-                    "capture": {"type": "string", "description": "VM path to the .cap or .22000 (from wifi_capture's capture_cap/capture_22000)"},
-                    "attack": {"type": "string", "enum": ["wordlist", "rules", "mask"], "default": "wordlist", "description": "dictionary | dictionary+rules | mask/brute-force"},
-                    "wordlist": {"type": "string", "description": "VM path to the wordlist (default ~/wordlists/rockyou.txt); for wordlist/rules"},
-                    "rule": {"type": "string", "description": "VM path to a hashcat rule file (default /usr/share/hashcat/rules/best64.rule); for attack='rules'"},
+                    "action": {"type": "string", "enum": ["start", "status", "cancel"], "default": "start", "description": "start a job | poll it | stop it"},
+                    "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
+                    "capture": {"type": "string", "description": "VM path to the .cap or .22000 (from wifi_capture); required for start"},
+                    "attack": {"type": "string", "enum": ["auto", "wordlist", "rules", "mask", "combinator"], "default": "auto", "description": "auto staged plan | single mode"},
+                    "wordlist": {"type": "string", "description": "VM path to the wordlist (default ~/wordlists/rockyou.txt); for wordlist/rules/combinator/auto"},
+                    "rule": {"type": "string", "description": "VM path to a hashcat rule file (default /usr/share/hashcat/rules/best64.rule); for attack='rules' and the auto 'rules' phase"},
                     "mask": {"type": "string", "description": "hashcat mask for attack='mask', e.g. '?d?d?d?d?d?d?d?d' or '?u?l?l?l?l?d?d?d'"},
-                    "max_runtime": {"type": "integer", "minimum": 30, "maximum": 10800, "default": 10800, "description": "max seconds hashcat runs (default 10800 = 180 min)"}},
+                    "digit_len": {"type": "integer", "minimum": 8, "maximum": 16, "default": 8, "description": "length of the auto 'digits' mask phase (floored at 8 — WPA2 minimum)"},
+                    "phase_order": {"type": "string", "description": "override the auto phase order, e.g. 'wordlist,rules,digits,vendor,lower,loweralnum,combinator'"},
+                    "max_runtime": {"type": "integer", "minimum": 0, "default": 0, "description": "max TOTAL seconds; 0 = unlimited (no ceiling). Cancel anytime with action='cancel'"},
+                    "phase_runtime": {"type": "integer", "minimum": 0, "default": 3600, "description": "per-phase cap in seconds (0 = none); keeps a staged/unlimited run progressing"},
+                    "initial_wait": {"type": "integer", "minimum": 0, "maximum": 120, "default": 15, "description": "seconds to wait in the start call to catch an instant hit before returning 'running'"}},
                     "required": ["capture"],
                     "additionalProperties": False}},
         handler=lambda args, **kw: wifi_crack(ctx, args, **kw))
+    ctx.register_tool(
+        name="wifi_locate", toolset="aunda",
+        schema={"name": "wifi_locate",
+                "description": "Geolocate an AUTHORIZED access point by its BSSID using the WiGLE wardriving database. The BSSID MUST already be in wifi-scope (same gate as wifi_capture) — this cannot locate an arbitrary MAC, which keeps it a recon aid for your own/authorized targets, not a people-tracking tool. Honours the external-data mode (refuses in 'off'/offline). Needs WiGLE API credentials (WIGLE_API_NAME + WIGLE_API_TOKEN, or WIGLE_API_KEY='name:token', in env/config; free at wigle.net). Returns latitude/longitude, the ESSID WiGLE last saw, and an OpenStreetMap link — or a clear reason it could not (out of scope, offline mode, no creds, or BSSID not in the database). Audited like every other wifi action.",
+                "parameters": {"type": "object", "properties": {
+                    "bssid": {"type": "string", "description": "target AP MAC AA:BB:CC:DD:EE:FF; must be in wifi-scope"}},
+                    "required": ["bssid"],
+                    "additionalProperties": False}},
+        handler=lambda args, **kw: wifi_locate(ctx, args, **kw))
