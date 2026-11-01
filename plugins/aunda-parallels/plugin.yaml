@@ -18,8 +18,8 @@ config_schema:
     description: Parallels VM name (see `prlctl list --all`). Used for start/stop only; never taken from the model.
   ssh_target:
     type: str
-    default: "parallels@192.168.1.177"
-    description: user@host for the SSH backend (the VM's shared-network IP)
+    default: ""
+    description: user@host for the SSH backend. LEAVE EMPTY to auto-discover the VM's current IP from Parallels (recommended — the IP is DHCP and changes). A full user@ip pins it; env AUNDA_PARALLELS_SSH overrides everything.
   ssh_key:
     type: str
     default: "~/.ssh/aunda_kali"

@@ -369,5 +369,53 @@ class WifiLocateGate(unittest.TestCase):
         self.assertIn("BSSID", res.get("error", ""))
 
 
+class VmIpDiscovery(unittest.TestCase):
+    """The VM IP is DHCP — it must be auto-discovered from Parallels, never hardcoded."""
+    class Ctx:
+        def get_config(self, k, default=None):
+            return "Kali Linux 2026.2 ARM64" if k == "vm" else default
+
+    def setUp(self):
+        self.o_prlctl, self.o_vmip, self.o_cache = ap._prlctl_run, ap._vm_ip, ap._cached_vm_ip
+        self.o_env = os.environ.get("AUNDA_PARALLELS_SSH")
+        os.environ.pop("AUNDA_PARALLELS_SSH", None)
+        ap._VM_IP_CACHE.update(ip=None, ts=0.0)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        ap._prlctl_run, ap._vm_ip, ap._cached_vm_ip = self.o_prlctl, self.o_vmip, self.o_cache
+        ap._VM_IP_CACHE.update(ip=None, ts=0.0)
+        if self.o_env is None:
+            os.environ.pop("AUNDA_PARALLELS_SSH", None)
+        else:
+            os.environ["AUNDA_PARALLELS_SSH"] = self.o_env
+
+    def test_discover_parses_prlctl_f_and_skips_loopback(self):
+        out = ("UUID  STATUS  IP_ADDR  NAME\n"
+               "{y}  running  169.254.1.1  Other VM\n"
+               "{x}  running  192.168.1.189  Kali Linux 2026.2 ARM64\n")
+        ap._prlctl_run = lambda a, timeout=30: type("P", (), {"stdout": out, "stderr": ""})()
+        self.assertEqual(ap._discover_vm_ip(self.Ctx()), "192.168.1.189")
+
+    def test_ssh_target_uses_discovery_not_a_hardcoded_ip(self):
+        ap._vm_ip = lambda ctx: "192.168.1.189"
+        self.assertEqual(ap._ssh_target(self.Ctx()), "parallels@192.168.1.189")
+
+    def test_env_pin_overrides_discovery(self):
+        os.environ["AUNDA_PARALLELS_SSH"] = "kali@10.0.0.9"
+        ap._vm_ip = lambda ctx: "192.168.1.189"
+        self.assertEqual(ap._ssh_target(self.Ctx()), "kali@10.0.0.9")
+
+    def test_no_ip_anywhere_returns_empty_never_a_guess(self):
+        ap._vm_ip = lambda ctx: None
+        ap._cached_vm_ip = lambda: None
+        self.assertEqual(ap._ssh_target(self.Ctx()), "")  # -> _vm_reachable gives a clear hint
+
+    def test_no_hardcoded_vm_ip_default(self):
+        src = PLUGIN.read_text()
+        self.assertNotIn("192.168.", src)      # no stale LAN IP baked in
+        self.assertNotIn("10.211.55.", src)    # nor the old Parallels-shared default
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -54,9 +54,82 @@ def _vm_name(ctx):
     return name
 
 
+# The VM's IP is DHCP and changes — NEVER hardcode it. Discover it from Parallels each time
+# (briefly cached), using the configured user. AUNDA_PARALLELS_SSH pins it only if the operator
+# explicitly sets one; config/last-known are fallbacks when discovery can't see the VM.
+_VM_IP_CACHE = {"ip": None, "ts": 0.0}
+
+
+def _discover_vm_ip(ctx):
+    """Current IPv4 of the Kali VM as Parallels reports it (`prlctl list -f`), or None."""
+    try:
+        vm = _vm_name(ctx)
+        proc = _prlctl_run(["list", "-a", "-f"], 15)
+    except Exception:
+        return None
+    for line in (proc.stdout or "").splitlines():
+        if vm not in line:
+            continue
+        for ip in re.findall(r"(?:\d{1,3}\.){3}\d{1,3}", line):
+            if ip != "0.0.0.0" and not ip.startswith(("0.", "127.", "169.254.")):
+                return ip
+    return None
+
+
+def _vm_ip(ctx):
+    """Discovered VM IP, cached ~60s in-process and mirrored to ~/.aunda/vm-ip as a last-known."""
+    now = time.time()
+    if _VM_IP_CACHE["ip"] and now - _VM_IP_CACHE["ts"] < 60:
+        return _VM_IP_CACHE["ip"]
+    ip = _discover_vm_ip(ctx)
+    if ip:
+        _VM_IP_CACHE.update(ip=ip, ts=now)
+        try:
+            f = Path(os.path.expanduser("~/.aunda/vm-ip"))
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(ip)
+        except Exception:
+            pass
+    return ip
+
+
+def _cached_vm_ip():
+    try:
+        return Path(os.path.expanduser("~/.aunda/vm-ip")).read_text().strip() or None
+    except Exception:
+        return None
+
+
+def _ssh_user(ctx):
+    try:
+        cfg = (ctx.get_config("ssh_target", default="") if ctx else "") or ""
+    except Exception:
+        cfg = ""
+    pin = cfg or os.environ.get("AUNDA_PARALLELS_SSH") or ""
+    if "@" in pin:
+        return pin.split("@", 1)[0].strip() or "parallels"
+    return (os.environ.get("AUNDA_PARALLELS_USER") or "parallels").strip()
+
+
 def _ssh_target(ctx):
-    return (ctx.get_config("ssh_target", default="") or os.environ.get("AUNDA_PARALLELS_SSH")
-            or "parallels@192.168.1.177").strip()
+    """user@host for the VM. Host is auto-discovered from Parallels (DHCP-proof) — no IP is ever
+    hardcoded. Order: explicit AUNDA_PARALLELS_SSH pin > live discovery > configured value >
+    last-known cache. Empty string => caller reports a clear 'cannot find the VM' message."""
+    pin = (os.environ.get("AUNDA_PARALLELS_SSH") or "").strip()
+    if pin:
+        return pin
+    user = _ssh_user(ctx)
+    ip = _vm_ip(ctx)
+    if ip:
+        return f"{user}@{ip}"
+    try:
+        cfg = ((ctx.get_config("ssh_target", default="") if ctx else "") or "").strip()
+    except Exception:
+        cfg = ""
+    if cfg:
+        return cfg
+    cached = _cached_vm_ip()
+    return f"{user}@{cached}" if cached else ""
 
 
 def _ssh_key(ctx):
@@ -82,6 +155,9 @@ def _ssh_exec(ctx, command, timeout):
 
 def _vm_reachable(ctx):
     """(ok, detail). ok iff SSH into the VM works right now."""
+    if not _ssh_target(ctx):
+        return False, ("Could not determine the Kali VM IP from Parallels — is the VM running with "
+                       "Parallels Tools installed? Start it (aunda_vm_up), or pin AUNDA_PARALLELS_SSH=user@ip.")
     try:
         proc = _ssh_exec(ctx, "echo __aunda_ok__", 15)
         if proc.returncode == 0 and "__aunda_ok__" in (proc.stdout or ""):
