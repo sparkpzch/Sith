@@ -232,6 +232,12 @@ class CrackBackend(unittest.TestCase):
         self.assertEqual(ap._phase_keyspace("rules", 1000, 50, 0), 50000)
         self.assertEqual(ap._phase_keyspace("lower8", 0, 0, 0), 26 ** 8)
 
+    def test_parse_show_reads_password_and_decodes_essid(self):
+        # hashcat -m 22000 --show: '<hash>:<password>'; hash has no ':', essid is hex field #4
+        line = "WPA*01*4d4fe7aac3a2cecab195321ceb99a7d0*fc690c158264*f4747f87f9f4*686173686361742d6573736964***:hashcat!"
+        keys = ap._parse_show([line])
+        self.assertEqual(keys, [{"essid": "hashcat-essid", "password": "hashcat!"}])
+
     def test_methods_predicts_eta_from_benchmark_over_keyspace(self):
         # stub the backend exec: report 1 MH/s + a 1000-line wordlist + 10 rules
         orig = ap._crack_exec

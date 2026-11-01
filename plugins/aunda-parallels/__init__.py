@@ -1028,15 +1028,23 @@ exit 0
 
 
 def _parse_show(block):
-    """hashcat -m 22000 --show lines (HASH*...:ap_mac:sta_mac:ESSID:PASSWORD) -> [{essid,password}]."""
+    """hashcat -m 22000 --show prints '<hash>:<password>'; the hash itself has no ':', so the
+    password is everything after the LAST ':'. The ESSID is the 4th '*'-field of the hash, hex."""
     keys = []
     for line in block:
         line = line.strip()
         if ":" not in line:
             continue
-        parts = line.split(":")
-        if len(parts) >= 2:
-            keys.append({"essid": parts[-2], "password": parts[-1]})
+        hash_part, password = line.rsplit(":", 1)
+        essid = ""
+        # 22000 hash: WPA*TYPE*PMKID-or-MIC*MAC_AP*MAC_STA*ESSID_HEX*... -> ESSID is field #5
+        parts = hash_part.split("*")
+        if len(parts) >= 6 and parts[5]:
+            try:
+                essid = bytes.fromhex(parts[5]).decode("utf-8", "replace")
+            except ValueError:
+                essid = ""
+        keys.append({"essid": essid, "password": password})
     return keys
 
 
@@ -1362,11 +1370,19 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_crack", "capture": cap,
                   "attack": attack, "phases": [n for n, _ in plan], "wordlist": wordlist,
                   "max_runtime": max_runtime or "unlimited", "phase_runtime": phase_runtime or "none",
-                  "backend": backend, "device": "Mac GPU (Metal)" if backend == "mac" else "Kali VM (CPU)",
+                  "backend": backend, "device": "Mac GPU" if backend == "mac" else "Kali VM (CPU)",
                   "jobdir": jobdir, "state": state, "phase": fields.get("PHASE") or None,
                   "cracked": bool(keys), "keys": keys, "ts": time.time()}
         if state == "NOHASH":
             record["error"] = f"No crackable hash from {cap} (no handshake/PMKID captured?)."
+        elif not keys and ("No devices found" in raw or "No backend" in raw):
+            # hashcat has no compute device on this backend — it never actually ran. On a headless
+            # Kali VM that means no OpenCL CPU runtime; install one (e.g. pocl-opencl-icd), or crack
+            # on the Mac GPU with backend='mac'.
+            record["state"] = "no_device"
+            record["error"] = (f"hashcat found no compute device on backend '{backend}', so nothing was "
+                               "cracked. In the Kali VM install an OpenCL runtime (sudo apt install "
+                               "pocl-opencl-icd), or use backend='mac' to crack on the Mac GPU.")
         elif state == "running":
             record["message"] = (f"Crack running detached on the {record['device']}. Poll with "
                                   f"wifi_crack(action='status', run_id='{run_id}', backend='{backend}'), "
