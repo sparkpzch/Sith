@@ -48,6 +48,22 @@ config_schema:
     type: str
     default: "wordlist,rules,essid_seed,digits,phone_th,vendor,lower,loweralnum,combinator"
     description: Default phase order for wifi_crack attack='auto'. Ordered by cracks-per-second (dictionary/rules/essid_seed first, exhaustive masks last), not keyspace size. Override per call with the phase_order arg. Tokens -- wordlist, rules, essid_seed (needs essid), digits (8/9/10), phone_th (10-digit TH mobile), vendor, lower, loweralnum, mixed9 (opt-in, upper+6lower+2digits, huge on CPU), combinator.
+  mac_hashcat:
+    type: str
+    default: ""
+    description: hashcat binary on the Mac host for wifi_crack backend='mac' (GPU). Empty = "hashcat" on PATH (e.g. /opt/homebrew/bin/hashcat). Also readable from env AUNDA_MAC_HASHCAT. The Mac GPU is used only for the offline crack; capture still runs in the VM.
+  mac_hashcat_opts:
+    type: str
+    default: ""
+    description: Extra hashcat backend flags on the Mac. Empty = "--backend-ignore-metal" (use OpenCL on the Apple GPU; Homebrew hashcat 8.0.0's Metal backend fails to build the -m 22000 kernel). Set "--backend-ignore-opencl" to force Metal once that is fixed. Also env AUNDA_MAC_HC_OPTS.
+  mac_wordlist:
+    type: str
+    default: "~/wordlists/rockyou.txt"
+    description: Wordlist path ON THE MAC for wifi_crack backend='mac' (the VM's wordlist is separate). Override per call with the wordlist arg.
+  mac_rule:
+    type: str
+    default: "/opt/homebrew/share/hashcat/rules/best64.rule"
+    description: hashcat rule file path ON THE MAC for backend='mac' (Homebrew hashcat ships rules here). Override per call with the rule arg.
   wigle_api_name:
     type: str
     default: ""

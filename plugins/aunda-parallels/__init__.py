@@ -965,11 +965,13 @@ def _crack_plan(attack, wordlist, rule, mask, digit_lengths, phase_order, essid=
     return plan
 
 
-def _crack_launch_script(jobdir, cap, total_budget, phase_cap, plan, seed_words=None):
-    """Write a detached driver into the VM and start it with setsid+nohup so it outlives the SSH
-    call. The driver runs the plan in order, stops at the first cracked key, and distributes
-    total_budget (0 = unlimited) across phases with an optional per-phase cap (0 = none). When the
-    plan has an essid_seed phase, seed_words are written to "$SEED" for it to use."""
+def _crack_launch_script(jobdir, cap, total_budget, phase_cap, plan, seed_words=None,
+                         hashcat_bin="hashcat", hc_opts=""):
+    """Write a detached driver into the backend (VM over SSH, or the Mac host locally) and start it
+    so it outlives the launching call. The driver runs the plan in order, stops at the first cracked
+    key, and distributes total_budget (0 = unlimited) across phases with an optional per-phase cap
+    (0 = none). hashcat_bin/hc_opts let the Mac backend point at its own hashcat + Metal device flags.
+    When the plan has an essid_seed phase, seed_words are written to "$SEED" for it to use."""
     calls = "\n".join(f'phase {shlex.quote(name)} {spec}' for name, spec in plan)
     seed_setup = ""
     if seed_words:
@@ -979,6 +981,8 @@ JOB=@JOB@
 CAP=@CAP@
 TB=@TB@
 PC=@PC@
+HC=@HC@
+HCOPTS="@HCOPTS@"
 SEED="$JOB/seed.txt"
 case "$CAP" in
   *.22000) H="$CAP" ;;
@@ -998,22 +1002,26 @@ phase(){
   if [ "$PC" -gt 0 ] && { [ "$RT" -eq 0 ] || [ "$PC" -lt "$RT" ]; }; then RT="$PC"; fi
   RTF=""; [ "$RT" -gt 0 ] && RTF="--runtime $RT"
   echo "=== phase $NAME runtime=${RT} ===" >> "$JOB/log"
-  hashcat -m 22000 --potfile-path "$POT" -o "$OUT" --quiet $RTF "$@" >> "$JOB/log" 2>&1
-  if hashcat -m 22000 --potfile-path "$POT" "$H" --show 2>/dev/null | grep -q ':'; then echo cracked > "$JOB/state"; fi
+  "$HC" -m 22000 --potfile-path "$POT" -o "$OUT" --quiet $HCOPTS $RTF "$@" >> "$JOB/log" 2>&1
+  if "$HC" -m 22000 --potfile-path "$POT" "$H" --show 2>/dev/null | grep -q ':'; then echo cracked > "$JOB/state"; fi
 }
 @CALLS@
 [ "$(cat "$JOB/state" 2>/dev/null)" = running ] && echo done > "$JOB/state"
 exit 0
 '''
     for k, v in {"@JOB@": shlex.quote(jobdir), "@CAP@": _vm_token(cap), "@TB@": str(int(total_budget)),
-                 "@PC@": str(int(phase_cap)), "@SEED_SETUP@": seed_setup, "@CALLS@": calls}.items():
+                 "@PC@": str(int(phase_cap)), "@HC@": shlex.quote(hashcat_bin), "@HCOPTS@": hc_opts,
+                 "@SEED_SETUP@": seed_setup, "@CALLS@": calls}.items():
         driver = driver.replace(k, v)
     jq = shlex.quote(jobdir)
+    # setsid gives the job its own process group (clean cancel) but macOS has no setsid — fall back
+    # to a plain background nohup there. $! is the driver pid either way (also the pgid under setsid).
     launch = ("set +e\n"
               f"mkdir -p {jq}\n"
               f"cat > {jq}/driver.sh <<'AUNDA_DRIVER_EOF'\n{driver}\nAUNDA_DRIVER_EOF\n"
               f"cd {jq}\n"
-              f"setsid nohup bash {jq}/driver.sh </dev/null >/dev/null 2>&1 &\n"
+              f"if command -v setsid >/dev/null 2>&1; then setsid nohup bash {jq}/driver.sh </dev/null >/dev/null 2>&1 &\n"
+              f"else nohup bash {jq}/driver.sh </dev/null >/dev/null 2>&1 & fi\n"
               f"echo $! > {jq}/pgid\n"
               "echo STARTED\n")
     return launch
@@ -1032,28 +1040,75 @@ def _parse_show(block):
     return keys
 
 
-def _crack_jobdir(run_id):
+# ---- crack backend: VM (CPU, over SSH) vs Mac host (GPU via hashcat's Metal backend) -----------
+# Capture always happens in the VM (needs Linux monitor-mode + the USB adapter); cracking is pure
+# offline math on the captured file, so it can run on the Mac's GPU instead of the VM's CPU — much
+# faster. backend='mac' scp's the capture out of the VM and runs the Mac's hashcat locally.
+
+def _crack_base(backend):
+    """Where a crack job's files live on the chosen backend."""
+    return os.path.expanduser("~/.aunda/crack") if backend == "mac" else _WIFI_CAP_DIR
+
+
+def _crack_jobdir(run_id, backend="vm"):
     if not re.fullmatch(r"[0-9a-f]{6,32}", run_id or ""):
         return None
-    return f"{_WIFI_CAP_DIR}/crack-{run_id}"
+    return f"{_crack_base(backend)}/crack-{run_id}"
 
 
-def _crack_status_script(jobdir):
+def _mac_hashcat(ctx):
+    def cfg(k, d=""):
+        try:
+            return (ctx.get_config(k, default=d) if ctx else d) or d
+        except Exception:
+            return d
+    bin_ = cfg("mac_hashcat", "") or os.environ.get("AUNDA_MAC_HASHCAT") or "hashcat"
+    # Default to OpenCL on the Apple GPU (--backend-ignore-metal): Homebrew hashcat 8.0.0's Metal
+    # backend fails to build the -m 22000 kernel (inc_vendor.h include-path bug), while OpenCL drives
+    # the same GPU fine. Override via mac_hashcat_opts / AUNDA_MAC_HC_OPTS once Metal is fixed
+    # (e.g. '--backend-ignore-opencl' to force Metal).
+    opts = cfg("mac_hashcat_opts", "") or os.environ.get("AUNDA_MAC_HC_OPTS") or "--backend-ignore-metal"
+    return bin_, opts
+
+
+def _crack_exec(ctx, backend, script, timeout):
+    """Run a crack-control script on the chosen backend: locally on the Mac, or in the VM over SSH."""
+    if backend == "mac":
+        return subprocess.run(["bash", "-lc", script], text=True, capture_output=True, timeout=timeout)
+    return _ssh_exec(ctx, script, timeout)
+
+
+def _scp_from_vm(ctx, remote_path, local_path, timeout=120):
+    """Copy a capture out of the VM to the Mac (for backend='mac'). Returns (ok, detail)."""
+    try:
+        Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+        cmd = ["scp", "-i", _ssh_key(ctx), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+               "-o", "ConnectTimeout=10", f"{_ssh_target(ctx)}:{remote_path}", local_path]
+        proc = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
+        if proc.returncode == 0 and Path(local_path).exists():
+            return True, "copied"
+        return False, (proc.stderr or proc.stdout or "scp failed").strip()[-200:]
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _crack_status_script(jobdir, hashcat_bin="hashcat"):
     jq = shlex.quote(jobdir)
+    hc = shlex.quote(hashcat_bin)
     return (f'JOB={jq}\n'
             f'echo "STATE=$(cat "$JOB/state" 2>/dev/null)"\n'
             f'echo "PHASE=$(cat "$JOB/phase" 2>/dev/null)"\n'
             f'PG=$(cat "$JOB/pgid" 2>/dev/null)\n'
-            f'if [ -n "$PG" ] && kill -0 -"$PG" 2>/dev/null; then echo "ALIVE=yes"; else echo "ALIVE=no"; fi\n'
+            f'if [ -n "$PG" ] && kill -0 "$PG" 2>/dev/null; then echo "ALIVE=yes"; else echo "ALIVE=no"; fi\n'
             f'H=$(cat "$JOB/hashpath" 2>/dev/null)\n'
             f'echo "SHOW:"\n'
-            f'[ -n "$H" ] && hashcat -m 22000 --potfile-path "$JOB/pot" "$H" --show 2>/dev/null | head -10\n'
+            f'[ -n "$H" ] && {hc} -m 22000 --potfile-path "$JOB/pot" "$H" --show 2>/dev/null | head -10\n'
             f'echo "ENDSHOW"\n'
             f'echo "LOGTAIL:"; tail -4 "$JOB/log" 2>/dev/null; echo "ENDLOG"\n')
 
 
-def _crack_read_status(ctx, jobdir, timeout=30):
-    proc = _ssh_exec(ctx, _crack_status_script(jobdir), timeout)
+def _crack_read_status(ctx, jobdir, backend="vm", hashcat_bin="hashcat", timeout=30):
+    proc = _crack_exec(ctx, backend, _crack_status_script(jobdir, hashcat_bin), timeout)
     sout = proc.stdout or ""
     fields, show, grab_show = {}, [], False
     for line in sout.splitlines():
@@ -1071,32 +1126,161 @@ def _crack_read_status(ctx, jobdir, timeout=30):
     return fields, _parse_show(show), sout
 
 
-def wifi_crack(ctx, args, session_id="", **kwargs):
-    """Offline-crack a captured handshake/PMKID detached in the VM (no radio, no root). Staged
-    `auto` plan by default; runtime can be unlimited and the job can be polled or cancelled."""
-    action = (args.get("action") or "start").strip().lower()
-    if action not in ("start", "status", "cancel"):
-        action = "start"
+def _crack_backend(args):
+    b = (args.get("backend") or "vm").strip().lower()
+    return b if b in ("vm", "mac") else "vm"
 
-    # ---- poll an existing detached job ----
+
+def _crack_backend_setup(ctx, backend, args):
+    """Resolve (hashcat_bin, hc_opts, wordlist, rule) for the backend. The Mac host uses its own
+    hashcat + Metal device flags and its own wordlist/rule paths; the VM uses Kali's."""
+    def cfg(k, d):
+        try:
+            return (ctx.get_config(k, default=d) if ctx else d) or d
+        except Exception:
+            return d
+    if backend == "mac":
+        hashcat_bin, hc_opts = _mac_hashcat(ctx)
+        wordlist = (args.get("wordlist") or cfg("mac_wordlist", "~/wordlists/rockyou.txt")).strip()
+        rule = (args.get("rule") or cfg("mac_rule", "/opt/homebrew/share/hashcat/rules/best64.rule")).strip()
+    else:
+        hashcat_bin, hc_opts = "hashcat", ""
+        wordlist = (args.get("wordlist") or "~/wordlists/rockyou.txt").strip()
+        rule = (args.get("rule") or "/usr/share/hashcat/rules/best64.rule").strip()
+    return hashcat_bin, hc_opts, wordlist, rule
+
+
+def _human_eta(seconds):
+    if seconds is None:
+        return "unknown"
+    if seconds > 10 * 365 * 86400:
+        return "infeasible (>10y)"
+    for unit, size in (("y", 365 * 86400), ("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"~{seconds / size:.1f}{unit}"
+    return f"~{max(1, int(seconds))}s"
+
+
+def _phase_keyspace(name, wl_lines, rule_count, seed_count):
+    """Candidate count for a phase (approx). Returns None when it cannot be known (e.g. no wordlist)."""
+    wl = wl_lines or 0
+    rc = rule_count or 1
+    if name == "wordlist":
+        return wl or None
+    if name == "rules":
+        return wl * rc or None
+    if name == "essid_seed":
+        return (seed_count or 0) * rc or None
+    if name == "combinator":
+        return wl * wl or None
+    if name == "phone_th":
+        return 10 ** 9
+    if name.startswith("digits"):
+        return 10 ** int(name[len("digits"):] or 8)
+    if name == "vendor_hex10":
+        return 16 ** 10
+    if name == "vendor_hex8":
+        return 16 ** 8
+    if name in ("vendor_upper8", "lower8"):
+        return 26 ** 8
+    if name == "loweralnum8":
+        return 36 ** 8
+    if name == "mixed9":
+        return 26 * (26 ** 6) * 100
+    return None
+
+
+_SPEED_RE = re.compile(r"Speed\.[#\d.]*:\s*([\d.]+)\s*([kMGT]?)H/s", re.I)
+_SPEED_MUL = {"": 1, "k": 1e3, "m": 1e6, "g": 1e9, "t": 1e12}
+
+
+def _parse_hashrate(text):
+    """Sum the per-device 'Speed...: N kH/s' lines from `hashcat -b -m 22000` into H/s."""
+    total = 0.0
+    for num, unit in _SPEED_RE.findall(text or ""):
+        total += float(num) * _SPEED_MUL.get(unit.lower(), 1)
+    return total or None
+
+
+def _crack_methods(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order):
+    """Benchmark the backend's WPA2 hashrate, then return each candidate method with its keyspace and
+    a predicted ETA = keyspace / rate (the model predicts time from benchmark ÷ keyspace)."""
+    wl_q, rule_q, hc_q = _vm_token(wordlist), _vm_token(rule), shlex.quote(hashcat_bin)
+    script = (f'echo BENCH:; {hc_q} -b -m 22000 --quiet {hc_opts} 2>/dev/null | grep -iE "^Speed"; echo ENDBENCH\n'
+              f'echo "WLN=$(wc -l < {wl_q} 2>/dev/null | tr -d \' \')"\n'
+              f'echo "RULEN=$(wc -l < {rule_q} 2>/dev/null | tr -d \' \')"\n')
+    proc = _crack_exec(ctx, backend, script, 240)
+    out = proc.stdout or ""
+    rate = _parse_hashrate(out)
+    def _int(tag):
+        m = re.search(rf"{tag}=(\d+)", out)
+        return int(m.group(1)) if m else 0
+    wl_lines, rule_count = _int("WLN"), _int("RULEN")
+    seed_count = len(_essid_seed_words(essid))
+    tokens = order or _DEFAULT_PHASE_ORDER
+    plan = _crack_plan("auto", wordlist, rule, "", digit_lengths, tokens, essid)
+    methods = []
+    for name, _spec in plan:
+        ks = _phase_keyspace(name, wl_lines, rule_count, seed_count)
+        eta = (ks / rate) if (ks and rate) else None
+        methods.append({"method": name, "keyspace": ks,
+                        "eta_seconds": None if eta is None else int(eta), "eta": _human_eta(eta)})
+    return {"backend": backend, "hashrate_hs": int(rate) if rate else None,
+            "wordlist_lines": wl_lines or None, "rule_count": rule_count or None,
+            "methods": methods, "auto": "runs the methods in order, stops at the first hit",
+            "custom": "pass attack='mask' with your own `mask`",
+            "note": None if rate else "benchmark unavailable (hashcat not reachable on this backend?)"}
+
+
+def wifi_crack(ctx, args, session_id="", **kwargs):
+    """Offline-crack a captured handshake/PMKID, detached, on a chosen backend (VM=CPU or Mac=GPU).
+    No radio, no root. Staged `auto` plan by default; runtime can be unlimited; poll/cancel anytime."""
+    action = (args.get("action") or "start").strip().lower()
+    if action not in ("start", "status", "cancel", "methods"):
+        action = "start"
+    backend = _crack_backend(args)
+
+    # ---- predict methods + ETA for the chosen backend ----
+    if action == "methods":
+        try:
+            hashcat_bin, hc_opts, wordlist, rule = _crack_backend_setup(ctx, backend, args)
+            essid = (args.get("essid") or "").strip()
+            digit_lengths = [int(args["digit_len"])] if args.get("digit_len") is not None else _DEFAULT_DIGIT_LENGTHS
+            order = args.get("phase_order")
+            if isinstance(order, str):
+                order = [t.strip() for t in re.split(r"[,\s]+", order) if t.strip()]
+            if backend == "vm":
+                ok_vm, detail = _vm_reachable(ctx)
+                if not ok_vm:
+                    return json.dumps({"error": f"Kali VM unreachable — {detail}"})
+            return _crack_methods_json(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order)
+        except Exception as exc:
+            return json.dumps({"error": str(exc)})
+
+    # ---- poll / stop an existing detached job ----
     if action in ("status", "cancel"):
         run_id = (args.get("run_id") or "").strip().lower()
-        jobdir = _crack_jobdir(run_id)
+        jobdir = _crack_jobdir(run_id, backend)
         if not jobdir:
             return json.dumps({"error": "status/cancel needs the run_id returned by action='start'."})
-        ok_vm, detail = _vm_reachable(ctx)
-        if not ok_vm:
-            return json.dumps({"error": f"Kali VM unreachable — {detail}", "run_id": run_id})
+        hashcat_bin, hc_opts, _wl, _rule = _crack_backend_setup(ctx, backend, args)
+        if backend == "vm":
+            ok_vm, detail = _vm_reachable(ctx)
+            if not ok_vm:
+                return json.dumps({"error": f"Kali VM unreachable — {detail}", "run_id": run_id})
         if action == "cancel":
             jq = shlex.quote(jobdir)
-            _ssh_exec(ctx, (f'PG=$(cat {jq}/pgid 2>/dev/null); [ -n "$PG" ] && kill -TERM -"$PG" 2>/dev/null; '
-                            f'echo canceled > {jq}/state; echo CANCELED'), 30)
+            # cross-platform: kill the process group (setsid case) AND the driver + its children
+            _crack_exec(ctx, backend,
+                        (f'PG=$(cat {jq}/pgid 2>/dev/null); if [ -n "$PG" ]; then kill -TERM -"$PG" 2>/dev/null; '
+                         f'pkill -TERM -P "$PG" 2>/dev/null; kill -TERM "$PG" 2>/dev/null; fi; '
+                         f'echo canceled > {jq}/state; echo CANCELED'), 30)
             _audit(ctx, {"ts": time.time(), "run_id": run_id, "session_id": session_id,
-                         "event": "wifi_crack", "status": "canceled"})
-            return json.dumps({"run_id": run_id, "state": "canceled",
+                         "event": "wifi_crack", "backend": backend, "status": "canceled"})
+            return json.dumps({"run_id": run_id, "backend": backend, "state": "canceled",
                                "message": "Crack job signalled to stop."})
-        fields, keys, raw = _crack_read_status(ctx, jobdir)
-        return json.dumps({"run_id": run_id, "state": fields.get("STATE") or "unknown",
+        fields, keys, raw = _crack_read_status(ctx, jobdir, backend, hashcat_bin)
+        return json.dumps({"run_id": run_id, "backend": backend, "state": fields.get("STATE") or "unknown",
                            "phase": fields.get("PHASE") or None, "alive": fields.get("ALIVE") == "yes",
                            "cracked": bool(keys), "keys": keys, "raw_tail": raw.strip()[-400:]},
                           ensure_ascii=False)
@@ -1105,15 +1289,12 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
     run_id = uuid.uuid4().hex[:12]
     try:
         cap = (args.get("capture") or "").strip()
-        wordlist = (args.get("wordlist") or "~/wordlists/rockyou.txt").strip()
-        rule = (args.get("rule") or "/usr/share/hashcat/rules/best64.rule").strip()
         mask = (args.get("mask") or "").strip()
         essid = (args.get("essid") or "").strip()   # seeds the essid_seed phase; optional
+        capture_is_local = bool(args.get("capture_is_local", False))
+        hashcat_bin, hc_opts, wordlist, rule = _crack_backend_setup(ctx, backend, args)
         # digit lengths: an explicit digit_len means just that length; otherwise auto tries 8-10.
-        if args.get("digit_len") is not None:
-            digit_lengths = [int(args.get("digit_len"))]
-        else:
-            digit_lengths = _DEFAULT_DIGIT_LENGTHS
+        digit_lengths = [int(args["digit_len"])] if args.get("digit_len") is not None else _DEFAULT_DIGIT_LENGTHS
         attack = (args.get("attack") or "auto").strip().lower()
         if attack not in ("auto", "wordlist", "rules", "mask", "combinator"):
             attack = "auto"
@@ -1132,7 +1313,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         if isinstance(order, str):
             order = [t.strip() for t in re.split(r"[,\s]+", order) if t.strip()]
         if not cap:
-            return json.dumps({"error": "capture (path to a .cap or .22000 in the VM) is required", "run_id": run_id})
+            return json.dumps({"error": "capture (path to a .cap or .22000) is required", "run_id": run_id})
         if attack == "mask" and not mask:
             return json.dumps({"error": "attack='mask' needs a `mask`, e.g. '?d?d?d?d?d?d?d?d' (8 digits) or "
                                "'?u?l?l?l?l?l?d?d'. WPA2 brute-force is only feasible for short/patterned keys.",
@@ -1140,16 +1321,32 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         plan = _crack_plan(attack, wordlist, rule, mask, digit_lengths, order, essid)
         if not plan:
             return json.dumps({"error": f"no crack phases resolved for attack='{attack}'", "run_id": run_id})
-        ok_vm, detail = _vm_reachable(ctx)
-        if not ok_vm:
-            return json.dumps({"error": f"Kali VM unreachable — not run. {detail}", "run_id": run_id})
+
+        jobdir = _crack_jobdir(run_id, backend)
+        # The Mac backend cracks a LOCAL copy of the capture; fetch it out of the VM first (unless the
+        # caller says the path is already on the Mac). The VM backend uses the in-VM path as-is.
+        if backend == "mac" and not capture_is_local:
+            ok_vm, detail = _vm_reachable(ctx)
+            if not ok_vm:
+                return json.dumps({"error": f"Kali VM unreachable (needed to copy the capture to the Mac) — {detail}",
+                                   "run_id": run_id})
+            local_cap = f"{jobdir}/{os.path.basename(cap) or 'capture'}"
+            ok_cp, why = _scp_from_vm(ctx, cap, local_cap)
+            if not ok_cp:
+                return json.dumps({"error": f"could not copy the capture from the VM to the Mac: {why}",
+                                   "run_id": run_id})
+            cap = local_cap
+        elif backend == "vm":
+            ok_vm, detail = _vm_reachable(ctx)
+            if not ok_vm:
+                return json.dumps({"error": f"Kali VM unreachable — not run. {detail}", "run_id": run_id})
 
         seed_words = _essid_seed_words(essid) if any(n == "essid_seed" for n, _ in plan) else None
-        jobdir = f"{_WIFI_CAP_DIR}/crack-{run_id}"
-        launch = _crack_launch_script(jobdir, cap, max_runtime, phase_runtime, plan, seed_words)
-        proc = _ssh_exec(ctx, launch, 45)
+        launch = _crack_launch_script(jobdir, cap, max_runtime, phase_runtime, plan, seed_words,
+                                      hashcat_bin, hc_opts)
+        proc = _crack_exec(ctx, backend, launch, 60)
         if "STARTED" not in (proc.stdout or ""):
-            return json.dumps({"error": "could not launch the crack job in the VM.",
+            return json.dumps({"error": f"could not launch the crack job on backend '{backend}'.",
                                "run_id": run_id, "detail": (proc.stderr or proc.stdout or "").strip()[-300:]})
 
         # Briefly poll so an instant wordlist hit (or a missing-hash error) comes back in this call;
@@ -1157,7 +1354,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         fields, keys, raw = {}, [], ""
         deadline = time.time() + initial_wait
         while True:
-            fields, keys, raw = _crack_status(ctx, jobdir)
+            fields, keys, raw = _crack_read_status(ctx, jobdir, backend, hashcat_bin)
             if fields.get("STATE") in ("cracked", "done", "canceled", "NOHASH") or time.time() >= deadline:
                 break
             time.sleep(min(5, max(1, initial_wait // 3)))
@@ -1165,26 +1362,28 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_crack", "capture": cap,
                   "attack": attack, "phases": [n for n, _ in plan], "wordlist": wordlist,
                   "max_runtime": max_runtime or "unlimited", "phase_runtime": phase_runtime or "none",
-                  "backend": "parallels", "jobdir": jobdir, "state": state, "phase": fields.get("PHASE") or None,
+                  "backend": backend, "device": "Mac GPU (Metal)" if backend == "mac" else "Kali VM (CPU)",
+                  "jobdir": jobdir, "state": state, "phase": fields.get("PHASE") or None,
                   "cracked": bool(keys), "keys": keys, "ts": time.time()}
         if state == "NOHASH":
             record["error"] = f"No crackable hash from {cap} (no handshake/PMKID captured?)."
         elif state == "running":
-            record["message"] = ("Crack running detached in the VM. Poll with "
-                                  f"wifi_crack(action='status', run_id='{run_id}'), or stop with action='cancel'.")
+            record["message"] = (f"Crack running detached on the {record['device']}. Poll with "
+                                  f"wifi_crack(action='status', run_id='{run_id}', backend='{backend}'), "
+                                  "or stop with action='cancel'.")
         _save_artifact(ctx, session_id, record)
         _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session_id": session_id, "event": "wifi_crack",
-                     "capture": cap, "state": state, "cracked": bool(keys)})
+                     "capture": cap, "backend": backend, "state": state, "cracked": bool(keys)})
         return json.dumps(record, ensure_ascii=False)
     except subprocess.TimeoutExpired:
-        return json.dumps({"error": "transport timed out launching the crack; check the VM.", "run_id": run_id})
+        return json.dumps({"error": "transport timed out launching the crack; check the backend.", "run_id": run_id})
     except Exception as exc:
         return json.dumps({"error": str(exc), "run_id": run_id})
 
 
-# alias used by wifi_crack's start poll (kept short at the call sites)
-def _crack_status(ctx, jobdir):
-    return _crack_read_status(ctx, jobdir)
+def _crack_methods_json(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order):
+    return json.dumps(_crack_methods(ctx, backend, hashcat_bin, hc_opts, wordlist, rule,
+                                     essid, digit_lengths, order), ensure_ascii=False)
 
 
 # ---- wifi: geolocate an authorized BSSID (WiGLE) -------------------------------------------
@@ -1344,9 +1543,11 @@ def register(ctx):
         schema={"name": "wifi_crack",
                 "description": "Offline-crack a captured WPA handshake/PMKID (a .cap or .22000 file in the VM, from wifi_capture) with hashcat -m 22000. No radio, no root. Runs DETACHED in the VM so it survives the call: action='start' (default) launches it and returns a run_id; action='status' polls it (state/phase/cracked keys); action='cancel' stops it. attack='auto' (default) runs a staged plan ordered by cracks-per-second: wordlist → wordlist+rules → essid_seed (words built from the network NAME + rules — pass `essid`; catches keys like 'Jpn2024') → digits (8, 9 and 10 digits) → phone_th (10-digit TH mobile, 0+9) → vendor/ISP default masks → lower/alnum 8-char masks → combinator, stopping at the first hit. Or pick a single mode: 'wordlist', 'rules', 'mask' (needs `mask`), 'combinator'. IMPORTANT: WPA2 validates offline and all-or-nothing (PBKDF2, slow), so wordlists/rules/essid_seed crack far more per second than raw brute force; a pure-digit mask shorter than 8 can NEVER match (WPA2 keys are ≥8 chars; a 4-digit secret is a WPS PIN, a different online attack); and the brute masks are fixed-shape — a mixed-case/variable-length key like 'Jpnnnnn19' is caught by rules/essid_seed, NOT by lower/alnum masks (for that exact shape add the opt-in 'mixed9' phase, upper+6 lower+2 digits — huge on CPU). max_runtime=0 means UNLIMITED (no 180-min ceiling); any positive value caps total seconds. phase_runtime caps each phase so a staged/unlimited run keeps moving past an infeasible brute phase. Only run on captures from networks you are authorized to test.",
                 "parameters": {"type": "object", "properties": {
-                    "action": {"type": "string", "enum": ["start", "status", "cancel"], "default": "start", "description": "start a job | poll it | stop it"},
+                    "action": {"type": "string", "enum": ["start", "status", "cancel", "methods"], "default": "start", "description": "start a job | poll it | stop it | 'methods' = benchmark the backend and list each method with its predicted ETA (for a pick menu)"},
+                    "backend": {"type": "string", "enum": ["vm", "mac"], "default": "vm", "description": "where to crack: 'vm' = Kali VM CPU (default); 'mac' = the Mac host GPU via hashcat's Metal backend (far faster). Capture still happens in the VM; backend='mac' copies the capture out of the VM and cracks it locally. Ask the user which they want"},
                     "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
-                    "capture": {"type": "string", "description": "VM path to the .cap or .22000 (from wifi_capture); required for start"},
+                    "capture": {"type": "string", "description": "path to the .cap or .22000 (from wifi_capture); a VM path for backend='vm' (and for 'mac', copied out of the VM unless capture_is_local). Required for start"},
+                    "capture_is_local": {"type": "boolean", "default": False, "description": "backend='mac' only: the capture path is already on the Mac, so do not copy it from the VM"},
                     "attack": {"type": "string", "enum": ["auto", "wordlist", "rules", "mask", "combinator"], "default": "auto", "description": "auto staged plan | single mode"},
                     "essid": {"type": "string", "description": "the target network name — seeds the auto 'essid_seed' phase (base words from the name, mutated by rules). Optional; that phase is skipped if omitted"},
                     "wordlist": {"type": "string", "description": "VM path to the wordlist (default ~/wordlists/rockyou.txt); for wordlist/rules/combinator/auto"},
