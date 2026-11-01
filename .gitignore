@@ -6,6 +6,14 @@ config/.hosts.json
 runs/
 logs/
 
+# wifi runtime artifacts (captures, converted hashes, local wordlists)
+captures/
+wordlists/
+*.cap
+*.pcapng
+*.22000
+*.hccapx
+
 # caches & OS cruft
 .pytest_cache/
 __pycache__/
