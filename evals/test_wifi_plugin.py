@@ -54,6 +54,16 @@ class CaptureVerifiesBssid(unittest.TestCase):
         self.assertIn("set power_save off", script)
         self.assertIn("POWERSAVE=", script)
 
+    def test_pmkid_script_is_clientless_scoped_and_banded(self):
+        s24 = ap._pmkid_script("wlan0", "58:D3:12:AD:4D:2A", 6, "/tmp/x", 90)
+        self.assertIn("hcxdumptool", s24)
+        self.assertIn('--bpfc="wlan addr3 $MAC"', s24)   # restrict to the one BSSID (scope guard)
+        self.assertIn("-c 6a", s24)                       # 2.4 GHz band suffix
+        self.assertNotIn("aireplay-ng --deauth", s24)     # clientless: no deauth
+        self.assertIn("hcxpcapngtool -o", s24)            # converts to .22000
+        self.assertIn("-c 36b", ap._pmkid_script("wlan0", "x", 36, "/tmp/x", 90))   # 5 GHz band
+        self.assertIn("-F", ap._pmkid_script("wlan0", "x", None, "/tmp/x", 90))     # unknown -> all freqs
+
     def test_deauth_runs_injection_self_test(self):
         on = ap._capture_script("wlan0", "AC:07:75:16:DB:FA", 6, "/tmp/x", 90, True, "")
         self.assertIn("aireplay-ng --test", on)          # injection self-test present

@@ -19,6 +19,14 @@ let them pick, and only then confirm they are authorized to test the one they ch
 These tools run in the **Parallels Kali VM** over its passed-through USB Wi-Fi adapter. The VM must
 be up (`aunda_vm_up`) with monitor mode available.
 
+**Known environment (current setup):**
+- VM SSH is DHCP; the configured target is in `config/aunda.env` (currently `parallels@192.168.1.177`).
+  If the VM is unreachable, the IP likely changed — ask the operator, don't guess.
+- USB adapter = RTL8821CU running the `rtl8821cu` driver (injection works). Capture auto-disables
+  power-save and, for `deauth`, self-tests injection.
+- **Cracking must run on the Mac GPU** (`wifi_crack(backend='mac')`): the Kali ARM64 VM has no
+  OpenCL device, so hashcat cannot run inside it. Never hand-run hashcat in the VM.
+
 ## Step 1 — scan and show the choices
 Call `wifi_scan` right away (it is passive discovery — no target, no deauth, no approval). Take its
 `options` (already strongest-signal first) and show them to the user as a pick list — nothing else,
@@ -60,15 +68,26 @@ scope gate is satisfied even without a visible popup.
 Before attempting capture, verify the target AP has at least one client (station) associated.
 Use `wifi_capture` output (`observed_essid` present, or check `wifi_scan` for client data) or run
 `airodump-ng --bssid <BSSID> -c <CH> wlan0 --output-format csv -w /tmp/check` for 10–15 s and read
-the CSV `Station MAC` section. If **zero clients**, warn the user: passive capture and deauth will
-both fail — no handshake can be captured until a device connects. Offer to wait (passive, longer)
-or pick a different target.
+the CSV `Station MAC` section. If **zero clients**, a handshake is impossible (nothing to deauth) —
+go straight to the clientless **PMKID** method in the next step instead of waiting.
 
-## Step 4 — capture the handshake
-`wifi_capture(bssid=<chosen>)`. It auto-detects the channel, captures for a bounded time, and tells
-you whether a handshake/PMKID was caught and the VM-side file path. Leave `deauth` off first; only
-turn it on if no handshake comes and the user agrees — deauth is disruptive and asks for its own
-fresh approval the first time per target per session.
+## Step 3.7 — ask WHICH capture method (handshake vs PMKID)
+Ask the user (offer as a choice, don't assume):
+- **handshake** — records the 4-way handshake. Needs a **client connected** to the AP; use `deauth`
+  to force it to reconnect. Use when a device is associated (seen in Step 3.5).
+- **PMKID (clientless)** — the adapter asks the AP itself and grabs the PMKID; **no client needed,
+  no deauth**. Use when no client is connected. Works only if the AP exposes a PMKID (most WPA2 home
+  routers do; WPA3 / PMF / PMKID-disabled do not → fall back to handshake).
+
+Rule of thumb: **client present → handshake; no client → PMKID**. If PMKID returns nothing, tell the
+user the AP likely doesn't expose one and offer handshake (needs a client).
+
+## Step 4 — capture
+Handshake: `wifi_capture(bssid=<chosen>, method='handshake')` — leave `deauth` off first; turn it on
+only if no handshake comes and the user agrees (disruptive; fresh approval the first time per target
+per session). Clientless: `wifi_capture(bssid=<chosen>, method='pmkid')` — no client/deauth needed;
+it targets only the scoped BSSID. Either way it auto-detects the channel, is bounded/self-terminating,
+and reports whether a handshake/PMKID was caught plus the VM-side `capture_22000` path for wifi_crack.
 
 **Capture quality pitfalls**
 - If `wifi_capture` returns `handshake_captured: true` but `hash22000_ready: false`, the `.cap` file
