@@ -538,6 +538,47 @@ def wifi_scope(ctx, args, session_id="", **kwargs):
         return json.dumps({"error": str(exc)})
 
 
+# ---- wifi: scan + pick (no typing an ESSID/BSSID) ------------------------------------------
+
+def wifi_scan(ctx, args, session_id="", **kwargs):
+    """Discover APs on the air itself and return a pickable list, so the operator never hand-types
+    an ESSID/BSSID (which also removes the 'typed Name:MAC is not proof' problem). Passive
+    neighbourhood scan — no target, no deauth — so it needs no approval; it is audited. The caller
+    shows the `options` to the user, and on their pick calls wifi_scope(add, target=...) +
+    wifi_capture with the chosen BSSID."""
+    run_id = uuid.uuid4().hex[:12]
+    try:
+        iface = ctx.get_config("wifi_iface", default="wlan0") or "wlan0"
+        duration = max(10, min(int(args.get("duration", 15)), 60))
+        ok_vm, detail = _vm_reachable(ctx)
+        if not ok_vm:
+            return json.dumps({"error": f"Kali VM unreachable — not run. {detail}", "run_id": run_id})
+        aps, _tail = _scan_aps(ctx, iface, duration)
+        if aps is None:
+            return json.dumps({"error": "monitor mode could not be enabled for the scan (adapter passed "
+                               "through to the VM? driver loaded?)", "run_id": run_id})
+        scope = _wifi_scope()
+        # strongest first (nearer 0 dBm = closer); label but keep hidden-ESSID rows pickable by BSSID
+        aps = sorted(aps, key=_power_val, reverse=True)
+        options = []
+        for i, ap in enumerate(aps, 1):
+            essid = ap["essid"] or ""
+            in_scope = bool({essid.lower(), ap["bssid"]} & scope) if scope else False
+            options.append({"index": i, "essid": essid or "(hidden)", "bssid": ap["bssid"],
+                            "channel": ap["channel"], "power": ap["power"], "privacy": ap["privacy"],
+                            "in_scope": in_scope})
+        _audit(ctx, {"ts": time.time(), "run_id": run_id, "session_id": session_id, "event": "wifi_scan",
+                     "count": len(options)})
+        return json.dumps({"run_id": run_id, "count": len(options), "options": options,
+                           "hint": "Show these to the user and let them pick one. On their choice, call "
+                                   "wifi_scope(action='add', target=<essid or bssid>) — which asks them to "
+                                   "confirm authorization — then wifi_capture with that bssid. A '(hidden)' "
+                                   "ESSID is still selectable by its bssid."},
+                          ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps({"error": str(exc), "run_id": run_id})
+
+
 # ---- wifi: capture (authorized AP only) ----------------------------------------------------
 
 def _capture_script(iface, bssid, channel, out, duration, deauth, client):
@@ -617,8 +658,9 @@ echo "DONE"
 
 
 def _parse_ap_csv(text):
-    """Parse airodump-ng's CSV AP section into [{bssid, channel, essid}]. Columns are read by the
-    header row, not fixed offsets, so it survives airodump layout changes — nothing hard-coded."""
+    """Parse airodump-ng's CSV AP section into [{bssid, channel, essid, power, privacy}]. Columns
+    are read by the header row, not fixed offsets, so it survives airodump layout changes — nothing
+    hard-coded. power (dBm, nearer 0 = stronger) and privacy let callers rank/show the list."""
     aps, header = [], None
     for raw in text.splitlines():
         line = raw.strip()
@@ -635,8 +677,18 @@ def _parse_ap_csv(text):
         def col(name, default=""):
             i = header.get(name)
             return cols[i] if i is not None and i < len(cols) else default
-        aps.append({"bssid": cols[0].lower(), "channel": col("channel"), "essid": col("essid")})
+        aps.append({"bssid": cols[0].lower(), "channel": col("channel"), "essid": col("essid"),
+                    "power": col("power"), "privacy": col("privacy")})
     return aps
+
+
+def _power_val(ap):
+    """airodump Power as an int for sorting (nearer 0 = stronger); unknown/invalid sinks to the end."""
+    try:
+        p = int(ap.get("power") or -999)
+        return p if p != 0 else -999   # 0 means 'never got a signal reading'
+    except (TypeError, ValueError):
+        return -999
 
 
 def _scan_aps(ctx, iface, duration=20):
@@ -1218,6 +1270,14 @@ def register(ctx):
                     "target": {"type": "string", "description": "ESSID or BSSID (required for add/remove)"}},
                     "additionalProperties": False}},
         handler=lambda args, **kw: wifi_scope(ctx, args, **kw))
+    ctx.register_tool(
+        name="wifi_scan", toolset="aunda",
+        schema={"name": "wifi_scan",
+                "description": "Scan the air and return nearby Wi-Fi access points as a PICKABLE list, so the operator never has to hand-type an ESSID or BSSID (and you never trust a typed 'Name:MAC'). Use this FIRST when the user wants to pick a target by name: run wifi_scan, show the returned `options` to the user as a choice (e.g. 'Which one? Jpn_5.G / Jpn_2.4G / Japan'), and on their pick call wifi_scope(action='add', target=<the chosen essid or bssid>) — which asks them to confirm they are authorized — then wifi_capture with that BSSID. Passive discovery only (no target, no deauth), so it needs no approval; it is audited. Each option has essid (or '(hidden)'), bssid, channel, power (dBm, nearer 0 = closer; list is strongest-first), privacy, and in_scope (already authorized?). A hidden-ESSID AP is still selectable by its bssid.",
+                "parameters": {"type": "object", "properties": {
+                    "duration": {"type": "integer", "minimum": 10, "maximum": 60, "default": 15, "description": "seconds to scan (longer = catches more/weaker APs)"}},
+                    "additionalProperties": False}},
+        handler=lambda args, **kw: wifi_scan(ctx, args, **kw))
     ctx.register_tool(
         name="wifi_capture", toolset="aunda",
         schema={"name": "wifi_capture",

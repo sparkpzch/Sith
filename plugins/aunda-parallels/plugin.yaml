@@ -7,6 +7,7 @@ provides_tools:
   - aunda_vm_down
   - aunda_vm_status
   - wifi_scope
+  - wifi_scan
   - wifi_capture
   - wifi_crack
   - wifi_locate

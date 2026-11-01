@@ -82,6 +82,14 @@ class ResolveEssidToBssid(unittest.TestCase):
         jpn5 = [a for a in aps if a["essid"] == "Jpn_5.G"][0]
         self.assertEqual(jpn5["bssid"], "58:d3:12:ad:4d:2b")
         self.assertEqual(jpn5["channel"], "36")
+        self.assertEqual(jpn5["power"], "-52")      # signal is parsed for ranking
+        self.assertEqual(jpn5["privacy"], "WPA2")
+
+    def test_power_sort_puts_strongest_first(self):
+        aps = ap._parse_ap_csv(self.CSV)
+        ordered = sorted(aps, key=ap._power_val, reverse=True)
+        self.assertEqual(ordered[0]["essid"], "Jpn_2.4.G")   # -40 is nearer 0 than -52 / -70
+        self.assertEqual(ordered[-1]["essid"], "Neighbour")  # -70 weakest
 
     def test_match_is_exact_and_case_insensitive(self):
         aps = ap._parse_ap_csv(self.CSV)
@@ -148,6 +156,38 @@ class CrackPlan(unittest.TestCase):
         self.assertIsNone(ap._crack_jobdir("../../etc/passwd"))
         self.assertIsNone(ap._crack_jobdir(""))
         self.assertEqual(ap._crack_jobdir("deadbeef12ab"), "/tmp/aunda_wifi/crack-deadbeef12ab")
+
+
+class WifiScanPicker(unittest.TestCase):
+    CSV = ResolveEssidToBssid.CSV
+
+    def setUp(self):
+        self.orig_scan, self.orig_scope = ap._scan_aps, ap._wifi_scope
+        ap._scan_aps = lambda ctx, iface, duration=20: (ap._parse_ap_csv(self.CSV), "")
+        ap._wifi_scope = lambda: set()
+        self.addCleanup(lambda: setattr(ap, "_scan_aps", self.orig_scan))
+        self.addCleanup(lambda: setattr(ap, "_wifi_scope", self.orig_scope))
+
+    def _scan(self):
+        class C:  # a ctx stub: VM reachable, default iface
+            def get_config(self, k, default=None): return default
+        ap._vm_reachable = lambda ctx: (True, "ok")
+        self.addCleanup(lambda: None)
+        return json.loads(ap.wifi_scan(ctx=C(), args={}))
+
+    def test_returns_pickable_options_strongest_first(self):
+        res = self._scan()
+        self.assertEqual(res["count"], 3)
+        self.assertEqual(res["options"][0]["essid"], "Jpn_2.4.G")  # -40 strongest -> first
+        self.assertEqual(res["options"][0]["index"], 1)
+        self.assertIn("bssid", res["options"][0])
+
+    def test_marks_in_scope_targets(self):
+        ap._wifi_scope = lambda: {"jpn_5.g"}
+        res = self._scan()
+        jpn5 = [o for o in res["options"] if o["essid"] == "Jpn_5.G"][0]
+        self.assertTrue(jpn5["in_scope"])
+        self.assertFalse([o for o in res["options"] if o["essid"] == "Neighbour"][0]["in_scope"])
 
 
 class WifiLocateGate(unittest.TestCase):
