@@ -49,6 +49,20 @@ class CaptureVerifiesBssid(unittest.TestCase):
         self.assertIn("SEEN=no", script)
         self.assertIn("OBSERVED_ESSID=", script)
 
+    def test_script_disables_power_save(self):
+        script = ap._capture_script("wlan0", "AC:07:75:16:DB:FA", None, "/tmp/x", 90, False, "")
+        self.assertIn("set power_save off", script)
+        self.assertIn("POWERSAVE=", script)
+
+    def test_deauth_runs_injection_self_test(self):
+        on = ap._capture_script("wlan0", "AC:07:75:16:DB:FA", 6, "/tmp/x", 90, True, "")
+        self.assertIn("aireplay-ng --test", on)          # injection self-test present
+        self.assertIn("INJECTION=ok", on)
+        self.assertIn("INJECTION=fail", on)
+        self.assertIn('[ "$DEAUTH" = "1" ]', on)         # gated: only runs when deauth is on
+        off = ap._capture_script("wlan0", "AC:07:75:16:DB:FA", 6, "/tmp/x", 90, False, "")
+        self.assertIn("DEAUTH=0", off)                   # deauth off -> the gated block stays inert
+
     def test_is_bssid(self):
         self.assertTrue(ap._is_bssid("ac:07:75:16:db:fa"))
         self.assertFalse(ap._is_bssid("Jpn"))
