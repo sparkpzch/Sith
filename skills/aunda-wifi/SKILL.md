@@ -47,6 +47,14 @@ confirms they own or have written authorization to test that network. If they de
 target is not added and nothing is captured. This is the single authorization gate — do not ask for
 authorization before the user has picked, and do not re-ask it per later command.
 
+## Step 3.5 — check for associated clients BEFORE capture
+Before attempting capture, verify the target AP has at least one client (station) associated.
+Use `wifi_capture` output (`observed_essid` present, or check `wifi_scan` for client data) or run
+`airodump-ng --bssid <BSSID> -c <CH> wlan0 --output-format csv -w /tmp/check` for 10–15 s and read
+the CSV `Station MAC` section. If **zero clients**, warn the user: passive capture and deauth will
+both fail — no handshake can be captured until a device connects. Offer to wait (passive, longer)
+or pick a different target.
+
 ## Step 4 — capture the handshake
 `wifi_capture(bssid=<chosen>)`. It auto-detects the channel, captures for a bounded time, and tells
 you whether a handshake/PMKID was caught and the VM-side file path. Leave `deauth` off first; only
@@ -60,10 +68,17 @@ fresh approval the first time per target per session.
   the capture is not crackable.
 - Excessive deauth (thousands of frames) makes the AP reset its EAPOL timer — the handshake becomes invalid.
   Use `deauth=false` first and wait longer; only enable deauth if no client is present to reconnect naturally.
-- Passive capture fails when zero clients are associated. If `wifi_capture` returns `handshake_captured: false`
+- **Passive capture fails when zero clients are associated.** If `wifi_capture` returns `handshake_captured: false`
   after the timeout, deauth is the only path — but confirm with the user first.
-- For manual control, use `hcxdumptool -i wlan0 -c <channel>a -w file.pcapng --exitoneapol=3` (root required).
-  The `--exitoneapol=3` flag exits on first valid EAPOL M1M2M3; `--exitoneapol=1` exits on PMKID.
+- **Driver/VM limitations**: some USB Wi-Fi chipsets (e.g. Realtek RTL8821CU with `rtw88` driver in
+  Parallels Kali) report monitor mode but **fail with `hcxdumptool`** (`failed to arm interface`,
+  `driver does not support monitor mode`). In that case use `airodump-ng` instead — it works with the
+  same interface. Prefer `airodump-ng ... --output-format pcapng` for radiotap headers.
+- For manual control with a working driver, use `hcxdumptool -i wlan0 -c <channel>a -w file.pcapng --exitoneapol=3`
+  (root required). The `--exitoneapol=3` flag exits on first valid EAPOL M1M2M3; `--exitoneapol=1` exits on PMKID.
+
+**Always verify capture quality before cracking**: run `hcxpcapngtool -o test.22000 capture.cap` in the VM.
+If it writes zero hashes, the capture is not crackable — re-capture (longer, or with deauth if a client exists).
 
 ## Step 5a — ask WHERE to crack: VM (CPU) or Mac (GPU)
 Before cracking, ask the user which backend (do not assume — let them pick):
@@ -94,18 +109,40 @@ The options come straight from the `methods` result — the user selects (no typ
 Whether that selection renders as an arrow-key menu depends on the front-end; the tool only supplies
 the choices.
 
+## Step 5b2 — ask what the user KNOWS, to narrow the attack (best practice)
+Before committing to a long run, ask the few clarifying questions that actually change the attack —
+only the relevant ones, offered as choices (not free typing). Each answer shrinks the keyspace, often
+by orders of magnitude:
+- **Length** — exact (e.g. 8), a range (8–10), or unknown? (WPA2 is always ≥8.)
+- **Characters** — digits only / lowercase only / lower+digits / has UPPER / has symbols / unknown?
+- **Structure** — known start (e.g. begins with the network name or a capital), known end (a year,
+  `123`), or is it a **phone number** (TH mobile = 10 digits)?
+- **Router/ISP brand** (sticker) — to try that vendor's default-key shape first.
+- **Context words** — owner/company/street/birth-years — these seed a targeted wordlist.
+- Do NOT ask what does not change the attack, and skip a question if the user says "don't know".
+
+Feed the answers to `wifi_crack(action='advise', backend=<pick>, hints={...})`. It returns a concrete
+`attack`/`mask`/`mask_charset`/`phase_order`/`words`, a `why`, and the predicted `eta`. Show the
+`why` + `eta` to the user; if the ETA is "infeasible", say so and ask for one more narrowing detail
+rather than launching. On confirmation, start with exactly those params. If the user knows nothing,
+skip straight to `attack='auto'`.
+
 ## Step 5c — crack offline
-Run the user's pick: `wifi_crack(action='start', backend=<their pick>, capture=<capture_22000 or
-capture_cap>, essid=<the picked name>, attack=<their method, or 'auto'>)`. Pass the ESSID — it seeds
-the `essid_seed` phase (keys are often the network name + a suffix, e.g. `Jpn2024`). `attack='auto'`
-runs the staged plan (wordlist → rules → essid_seed → digits 8/9/10 → phone_th → vendor → lower/alnum
-→ combinator), stopping at the first hit. It runs detached with no time cap by default; poll with
-`wifi_crack(action='status', run_id=..., backend=...)` and stop anytime with `action='cancel'`.
-Report the recovered ESSID/password, or that it was not cracked and which phases ran. For a known
-shape pass a single `attack='mask'` with `mask`, or add the opt-in `mixed9` phase via `phase_order`.
+Run the confirmed plan: `wifi_crack(action='start', backend=<pick>, capture=<capture_22000 or
+capture_cap>, essid=<the picked name>, attack=<from advise, or 'auto'>, mask=..., mask_charset=...,
+phase_order=..., words=[...])` — passing whatever `advise` returned. Pass the ESSID (and any context
+`words`) — they seed the `essid_seed` phase (keys are often the network name/owner + a suffix, e.g.
+`Jpn2024`). `attack='auto'` runs the staged plan (wordlist → rules → essid_seed → digits 8/9/10 →
+phone_th → vendor → lower/alnum → combinator), stopping at the first hit. It runs detached with no
+time cap by default; poll with `wifi_crack(action='status', run_id=..., backend=...)` and stop
+anytime with `action='cancel'`. Report the recovered ESSID/password, or that it was not cracked and
+which phases ran.
 
 **If `wifi_crack` says "No crackable hash"**: the `.cap` lacks a valid handshake/PMKID. Convert with
 `hcxpcapngtool` to confirm, then re-capture (longer passive, or with deauth if authorized).
+
+**If `wifi_crack` returns `state='no_device'`**: hashcat has no compute device on that backend — in
+the Kali VM install an OpenCL runtime (`sudo apt install pocl-opencl-icd`), or use `backend='mac'`.
 
 ## Optional — where is it?
 `wifi_locate(bssid=<chosen>)` geolocates the AP via WiGLE (needs a WiGLE key and the target already

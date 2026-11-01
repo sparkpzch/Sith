@@ -254,6 +254,42 @@ class CrackBackend(unittest.TestCase):
         self.assertEqual(d8["eta_seconds"], 100)           # 1e8 / 1e6 = 100s
 
 
+class AdviseHints(unittest.TestCase):
+    def test_bounded_shape_builds_mask_and_keyspace(self):
+        r = ap._advise_from_hints({"length": 8, "charset": ["lower", "digit"], "prefix": "Jpn", "suffix": "19"})
+        self.assertEqual(r["attack"], "mask")
+        self.assertEqual(r["mask"], "Jpn?1?1?119")
+        self.assertEqual(r["mask_charset"], "?l?d")
+        self.assertEqual(r["keyspace"], 36 ** 3)   # 3 middle positions over 36-char set
+
+    def test_single_charset_uses_builtin_token(self):
+        r = ap._advise_from_hints({"length": 10, "charset": ["digit"]})
+        self.assertEqual(r["mask"], "?d" * 10)
+        self.assertNotIn("mask_charset", r)
+        self.assertEqual(r["keyspace"], 10 ** 10)
+
+    def test_phone_and_brand_and_words_and_empty(self):
+        self.assertEqual(ap._advise_from_hints({"is_phone_th": True})["mask"], "0" + "?d" * 9)
+        self.assertEqual(ap._advise_from_hints({"brand": "TP-Link"})["phase_order"][0], "vendor")
+        w = ap._advise_from_hints({"words": ["Somchai", "ACME"]})
+        self.assertEqual(w["attack"], "auto")
+        self.assertIn("somchai", w["words"])            # lowercased variant added
+        self.assertEqual(ap._advise_from_hints({})["attack"], "auto")
+
+    def test_length_floored_to_wpa2_min(self):
+        r = ap._advise_from_hints({"length": 4, "charset": ["digit"]})
+        self.assertEqual(r["mask"], "?d" * 8)           # 4 -> floored to 8
+
+    def test_mask_charset_threads_into_spec(self):
+        plan = ap._crack_plan("mask", "~/wl", "r", "Jpn?1?1?1", [8], None, "", None, "?l?d")
+        self.assertIn("-1 '?l?d'", plan[0][1])
+
+    def test_extra_words_enable_essid_seed_without_essid(self):
+        plan = ap._crack_plan("auto", "~/wl", "r", "", [8], ["essid_seed"], "", ["acme"], "")
+        self.assertEqual([n for n, _ in plan], ["essid_seed"])
+        self.assertEqual(ap._crack_plan("auto", "~/wl", "r", "", [8], ["essid_seed"], "", None, ""), [])
+
+
 class WifiScanPicker(unittest.TestCase):
     CSV = ResolveEssidToBssid.CSV
 
