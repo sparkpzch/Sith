@@ -1,0 +1,71 @@
+---
+name: aunda-wifi
+description: "Hack / crack / audit a Wi-Fi network (authorized only). Triggers on 'hack wifi', 'crack wifi', 'pentest wifi', 'เจาะ wifi', 'แฮก wifi'. Scans the air itself, lets the operator pick an AP, THEN confirms authorization before touching it."
+version: 1.0.0
+author: aunda
+license: MIT
+platforms: [linux, macos, windows]
+metadata:
+  hermes:
+    tags: [Pentest, Aunda, WiFi]
+---
+
+# Aunda Wi-Fi mission — scan, pick, then authorize (authorized only)
+
+The operator says something like **"Hack Wifi ให้หน่อย"** and names no target. Do NOT ask them to
+type an ESSID or BSSID, and do NOT ask about authorization yet. Discover what is on the air first,
+let them pick, and only then confirm they are authorized to test the one they chose.
+
+These tools run in the **Parallels Kali VM** over its passed-through USB Wi-Fi adapter. The VM must
+be up (`aunda_vm_up`) with monitor mode available.
+
+## Step 1 — scan and show the choices
+Call `wifi_scan` right away (it is passive discovery — no target, no deauth, no approval). Take its
+`options` (already strongest-signal first) and show them to the user as a pick list — nothing else,
+just the question and the options:
+
+```
+Which one?
+o Jpn_5.G      (58:d3:...:2b, ch36, WPA2, -52dBm)
+o Jpn_2.4.G    (58:d3:...:2a, ch6,  WPA2, -40dBm)
+o Japan        ...
+```
+
+- One line per AP: ESSID (or `(hidden)`), a short BSSID, channel, privacy, signal (dBm).
+- A `(hidden)` network is still pickable — the user selects it and you use its BSSID.
+- If the scan found nothing, say so and offer to scan again for longer (`duration`), or check the
+  adapter/monitor mode. Never invent an AP that was not in the scan.
+
+## Step 2 — the user picks
+Wait for the user to choose one of the listed APs (by name or number). The BSSID comes from the
+scan result for that row — never from anything the user typed.
+
+## Step 3 — NOW confirm authorization (consent)
+Only after they have picked, call `wifi_scope(action='add', target=<the chosen ESSID or BSSID>)`.
+That pops the fresh approval prompt — this is the consent step, and it is where the operator
+confirms they own or have written authorization to test that network. If they decline, stop: the
+target is not added and nothing is captured. This is the single authorization gate — do not ask for
+authorization before the user has picked, and do not re-ask it per later command.
+
+## Step 4 — capture the handshake
+`wifi_capture(bssid=<chosen>)`. It auto-detects the channel, captures for a bounded time, and tells
+you whether a handshake/PMKID was caught and the VM-side file path. Leave `deauth` off first; only
+turn it on if no handshake comes and the user agrees — deauth is disruptive and asks for its own
+fresh approval the first time per target per session.
+
+## Step 5 — crack offline
+`wifi_crack(action='start', capture=<capture_22000 or capture_cap>)`. The default `attack='auto'`
+runs the staged plan (wordlist → rules → 8-digit → vendor masks → broad masks → combinator),
+ordered by cracks-per-second. It runs detached with no time cap by default; poll with
+`wifi_crack(action='status', run_id=...)` and stop anytime with `action='cancel'`. Report the
+recovered ESSID/password, or that it was not cracked and which phases ran.
+
+## Optional — where is it?
+`wifi_locate(bssid=<chosen>)` geolocates the AP via WiGLE (needs a WiGLE key and the target already
+in wifi-scope). Use it only if the user asks where the AP physically is.
+
+## Rules
+- Authorized networks only. The scan is passive; the authorization gate is Step 3, and it is the
+  user's to approve — you cannot self-authorize a target.
+- Pick from the live scan, never a hand-typed MAC (a typed `Name:MAC` is not proof of the BSSID).
+- Everything is audited. Capture/deauth stay gated; cracking is offline and runs unprompted.
