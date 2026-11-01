@@ -47,6 +47,15 @@ confirms they own or have written authorization to test that network. If they de
 target is not added and nothing is captured. This is the single authorization gate — do not ask for
 authorization before the user has picked, and do not re-ask it per later command.
 
+**Scope matching is case-insensitive**: the scan may return `Jpn_5.G` but the scope file stores
+`jpn_5.g` — both work. Use the exact ESSID or BSSID from the scan `options` for `wifi_capture`;
+the scope check normalizes both sides.
+
+**The approval popup may not appear** (e.g. `aunda_autoapprove` is off but the mechanism is
+silent). After `wifi_scope(action='add')`, verify with `wifi_scope(action='status')` that the
+BSSID/ESSID is in the file (`~/.aunda/wifi-scope`). If it is listed, proceed to capture — the
+scope gate is satisfied even without a visible popup.
+
 ## Step 3.5 — check for associated clients BEFORE capture
 Before attempting capture, verify the target AP has at least one client (station) associated.
 Use `wifi_capture` output (`observed_essid` present, or check `wifi_scan` for client data) or run
@@ -74,6 +83,11 @@ fresh approval the first time per target per session.
   Parallels Kali) report monitor mode but **fail with `hcxdumptool`** (`failed to arm interface`,
   `driver does not support monitor mode`). In that case use `airodump-ng` instead — it works with the
   same interface. Prefer `airodump-ng ... --output-format pcapng` for radiotap headers.
+- **5 GHz / DFS channels may not appear even when 2.4 GHz is visible**: a dual-band router can have
+  its 5G radio off, or the VM's USB adapter may not support DFS channels (ch 52–144) requiring radar
+  detection. If the target 5G BSSID is "not on air" but its 2.4G counterpart (same router, BSSID
+  differs only in last octet) is broadcasting, **capture the 2.4G instead — the PSK is identical**.
+  Do not waste time trying to force a 5G capture that the hardware cannot see.
 - For manual control with a working driver, use `hcxdumptool -i wlan0 -c <channel>a -w file.pcapng --exitoneapol=3`
   (root required). The `--exitoneapol=3` flag exits on first valid EAPOL M1M2M3; `--exitoneapol=1` exits on PMKID.
 
@@ -128,6 +142,15 @@ rather than launching. On confirmation, start with exactly those params. If the 
 skip straight to `attack='auto'`.
 
 ## Step 5c — crack offline
+> **HARD RULE — cracking goes through `wifi_crack` ONLY.** Do NOT run `hashcat`, `hcxpcapngtool`,
+> or any crack command yourself via `aunda_vm_run`. `aunda_vm_run` always executes INSIDE the Kali
+> VM, which has **no GPU/OpenCL** (`hashcat` there fails with "No devices found/left") — so a manual
+> crack in the VM cannot work, and it also IGNORES the backend the user picked. The `backend`
+> choice (`vm`/`mac`) only takes effect through `wifi_crack`. If the user chose **mac**, you MUST
+> call `wifi_crack(backend='mac', ...)` — that copies the capture to the Mac and cracks on its GPU;
+> never fall back to `aunda_vm_run hashcat`. Do NOT try to `apt install pocl` to make the VM crack —
+> use `backend='mac'` instead.
+
 Run the confirmed plan: `wifi_crack(action='start', backend=<pick>, capture=<capture_22000 or
 capture_cap>, essid=<the picked name>, attack=<from advise, or 'auto'>, mask=..., mask_charset=...,
 phase_order=..., words=[...])` — passing whatever `advise` returned. Pass the ESSID (and any context
