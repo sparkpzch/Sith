@@ -871,9 +871,34 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
 # A WPA2 passphrase is 8-63 chars by standard, so a pure-digit mask shorter than 8 can never match
 # an offline handshake (a 4-digit secret is a WPS PIN — a different, online attack). Floor at 8.
 _WPA2_MIN_LEN = 8
-_DEFAULT_PHASE_ORDER = ["wordlist", "rules", "digits", "vendor", "lower", "loweralnum", "combinator"]
+# Ordered by cracks-per-second. essid_seed is cheap and high-yield (human keys are often the
+# network name + a suffix) so it rides high; phone_th catches the common 10-digit TH-mobile key.
+# mixed9 (upper+lower+2 digits) is NOT here by default — it is huge on CPU; opt in via phase_order.
+_DEFAULT_PHASE_ORDER = ["wordlist", "rules", "essid_seed", "digits", "phone_th",
+                        "vendor", "lower", "loweralnum", "combinator"]
 # Common consumer-router default-key shapes, attacked as masks (uppercase hex is the frequent one).
 _HEX_UPPER = "0123456789ABCDEF"
+# Digit-mask lengths the auto 'digits' phase tries when the caller gives no explicit digit_len.
+_DEFAULT_DIGIT_LENGTHS = [8, 9, 10]
+
+
+def _essid_seed_words(essid):
+    """Base words derived from the ESSID for the essid_seed phase; hashcat rules then capitalize and
+    append digits/years (so 'Jpn' -> 'Jpn2024', 'Jpn5!' ...). Generic: nothing network-specific is
+    hard-coded, it is only the name the operator's own scan reported."""
+    e = (essid or "").strip()
+    if not e:
+        return []
+    words = {e, e.lower()}
+    for extracted in (re.sub(r"[^A-Za-z0-9]", "", e), re.sub(r"[^A-Za-z]", "", e)):
+        if extracted:
+            words.add(extracted)
+            words.add(extracted.lower())
+    for part in re.split(r"[^A-Za-z0-9]+", e):   # split 'Jpn_5.G' -> Jpn, 5, G
+        if len(part) >= 3:
+            words.add(part)
+            words.add(part.lower())
+    return sorted(w for w in words if w)
 
 
 def _vm_token(p):
@@ -887,20 +912,28 @@ def _vm_token(p):
     return shlex.quote(p)
 
 
-def _crack_specs(token, wordlist, rule, mask, digit_len):
+def _crack_specs(token, wordlist, rule, mask, digit_lengths, essid):
     """Map a phase-order token to one or more hashcat attack specs. Each spec is the argv AFTER
     `hashcat -m 22000 <opts>`: charset flags, `-a <mode>`, the literal `"$H"` (bash expands it in
     the driver), then the positional dict/mask. Every dynamic token is made injection-safe here
-    (paths via _vm_token, masks via shlex.quote) so the generated driver line is safe."""
+    (paths via _vm_token, masks via shlex.quote) so the generated driver line is safe. The
+    essid_seed phase reads "$SEED" (a seed wordlist the driver writes); it is skipped with no essid."""
     q = shlex.quote
     wl = _vm_token(wordlist)
-    dl = max(_WPA2_MIN_LEN, min(int(digit_len or _WPA2_MIN_LEN), 16))
+    lengths = [max(_WPA2_MIN_LEN, min(int(n), 16)) for n in (digit_lengths or _DEFAULT_DIGIT_LENGTHS)]
+    lengths = sorted(dict.fromkeys(lengths))            # dedupe, keep ascending (cheapest first)
     if token == "wordlist":
         return [("wordlist", f'-a 0 "$H" {wl}')]
     if token == "rules":
         return [("rules", f'-a 0 -r {_vm_token(rule)} "$H" {wl}')]
+    if token == "essid_seed":
+        # base words from the ESSID + the same rule set; the driver writes "$SEED" iff this runs.
+        return [("essid_seed", f'-a 0 -r {_vm_token(rule)} "$H" "$SEED"')] if _essid_seed_words(essid) else []
     if token == "digits":
-        return [(f"digits{dl}", f'-a 3 "$H" {q("?d" * dl)}')]
+        return [(f"digits{n}", f'-a 3 "$H" {q("?d" * n)}') for n in lengths]
+    if token == "phone_th":
+        # TH mobile numbers are 10 digits starting with 0 -> fix the leading 0, brute the other 9.
+        return [("phone_th", f'-a 3 "$H" {q("0" + "?d" * 9)}')]
     if token == "vendor":
         return [("vendor_hex10", f'-1 {q(_HEX_UPPER)} -a 3 "$H" {q("?1" * 10)}'),
                 ("vendor_hex8", f'-1 {q(_HEX_UPPER)} -a 3 "$H" {q("?1" * 8)}'),
@@ -909,6 +942,9 @@ def _crack_specs(token, wordlist, rule, mask, digit_len):
         return [("lower8", f'-a 3 "$H" {q("?l" * 8)}')]
     if token == "loweralnum":
         return [("loweralnum8", f'-1 {q("?l?d")} -a 3 "$H" {q("?1" * 8)}')]
+    if token == "mixed9":
+        # upper + 6 lower + 2 digits (e.g. 'Jpnnnnn19'); ~8e11 keyspace -> GPU/opt-in, not default.
+        return [("mixed9", f'-a 3 "$H" {q("?u" + "?l" * 6 + "?d?d")}')]
     if token == "combinator":
         return [("combinator", f'-a 1 "$H" {wl} {wl}')]
     if token == "mask":
@@ -916,7 +952,7 @@ def _crack_specs(token, wordlist, rule, mask, digit_len):
     return []
 
 
-def _crack_plan(attack, wordlist, rule, mask, digit_len, phase_order):
+def _crack_plan(attack, wordlist, rule, mask, digit_lengths, phase_order, essid=""):
     """The ordered [(name, spec)] the driver will run. attack='auto' expands phase_order; a single
     attack mode yields just that one phase."""
     if attack == "auto":
@@ -925,20 +961,25 @@ def _crack_plan(attack, wordlist, rule, mask, digit_len, phase_order):
         tokens = [attack]
     plan = []
     for tok in tokens:
-        plan.extend(_crack_specs(tok, wordlist, rule, mask, digit_len))
+        plan.extend(_crack_specs(tok, wordlist, rule, mask, digit_lengths, essid))
     return plan
 
 
-def _crack_launch_script(jobdir, cap, total_budget, phase_cap, plan):
+def _crack_launch_script(jobdir, cap, total_budget, phase_cap, plan, seed_words=None):
     """Write a detached driver into the VM and start it with setsid+nohup so it outlives the SSH
     call. The driver runs the plan in order, stops at the first cracked key, and distributes
-    total_budget (0 = unlimited) across phases with an optional per-phase cap (0 = none)."""
+    total_budget (0 = unlimited) across phases with an optional per-phase cap (0 = none). When the
+    plan has an essid_seed phase, seed_words are written to "$SEED" for it to use."""
     calls = "\n".join(f'phase {shlex.quote(name)} {spec}' for name, spec in plan)
+    seed_setup = ""
+    if seed_words:
+        seed_setup = "printf '%s\\n' " + " ".join(shlex.quote(w) for w in seed_words) + ' > "$SEED"\n'
     driver = r'''set +e
 JOB=@JOB@
 CAP=@CAP@
 TB=@TB@
 PC=@PC@
+SEED="$JOB/seed.txt"
 case "$CAP" in
   *.22000) H="$CAP" ;;
   *) H="$JOB/hash.22000"; hcxpcapngtool -o "$H" "$CAP" >/dev/null 2>&1 ;;
@@ -946,7 +987,7 @@ esac
 echo "$H" > "$JOB/hashpath"
 if [ ! -s "$H" ]; then echo NOHASH > "$JOB/state"; exit 0; fi
 POT="$JOB/pot"; OUT="$JOB/cracked.txt"; : > "$JOB/log"
-echo running > "$JOB/state"
+@SEED_SETUP@echo running > "$JOB/state"
 START=$(date +%s)
 phase(){
   [ "$(cat "$JOB/state" 2>/dev/null)" = running ] || return 0
@@ -965,7 +1006,7 @@ phase(){
 exit 0
 '''
     for k, v in {"@JOB@": shlex.quote(jobdir), "@CAP@": _vm_token(cap), "@TB@": str(int(total_budget)),
-                 "@PC@": str(int(phase_cap)), "@CALLS@": calls}.items():
+                 "@PC@": str(int(phase_cap)), "@SEED_SETUP@": seed_setup, "@CALLS@": calls}.items():
         driver = driver.replace(k, v)
     jq = shlex.quote(jobdir)
     launch = ("set +e\n"
@@ -1067,7 +1108,12 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         wordlist = (args.get("wordlist") or "~/wordlists/rockyou.txt").strip()
         rule = (args.get("rule") or "/usr/share/hashcat/rules/best64.rule").strip()
         mask = (args.get("mask") or "").strip()
-        digit_len = args.get("digit_len", _WPA2_MIN_LEN)
+        essid = (args.get("essid") or "").strip()   # seeds the essid_seed phase; optional
+        # digit lengths: an explicit digit_len means just that length; otherwise auto tries 8-10.
+        if args.get("digit_len") is not None:
+            digit_lengths = [int(args.get("digit_len"))]
+        else:
+            digit_lengths = _DEFAULT_DIGIT_LENGTHS
         attack = (args.get("attack") or "auto").strip().lower()
         if attack not in ("auto", "wordlist", "rules", "mask", "combinator"):
             attack = "auto"
@@ -1091,15 +1137,16 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
             return json.dumps({"error": "attack='mask' needs a `mask`, e.g. '?d?d?d?d?d?d?d?d' (8 digits) or "
                                "'?u?l?l?l?l?l?d?d'. WPA2 brute-force is only feasible for short/patterned keys.",
                                "run_id": run_id})
-        plan = _crack_plan(attack, wordlist, rule, mask, digit_len, order)
+        plan = _crack_plan(attack, wordlist, rule, mask, digit_lengths, order, essid)
         if not plan:
             return json.dumps({"error": f"no crack phases resolved for attack='{attack}'", "run_id": run_id})
         ok_vm, detail = _vm_reachable(ctx)
         if not ok_vm:
             return json.dumps({"error": f"Kali VM unreachable — not run. {detail}", "run_id": run_id})
 
+        seed_words = _essid_seed_words(essid) if any(n == "essid_seed" for n, _ in plan) else None
         jobdir = f"{_WIFI_CAP_DIR}/crack-{run_id}"
-        launch = _crack_launch_script(jobdir, cap, max_runtime, phase_runtime, plan)
+        launch = _crack_launch_script(jobdir, cap, max_runtime, phase_runtime, plan, seed_words)
         proc = _ssh_exec(ctx, launch, 45)
         if "STARTED" not in (proc.stdout or ""):
             return json.dumps({"error": "could not launch the crack job in the VM.",
@@ -1295,17 +1342,18 @@ def register(ctx):
     ctx.register_tool(
         name="wifi_crack", toolset="aunda",
         schema={"name": "wifi_crack",
-                "description": "Offline-crack a captured WPA handshake/PMKID (a .cap or .22000 file in the VM, from wifi_capture) with hashcat -m 22000. No radio, no root. Runs DETACHED in the VM so it survives the call: action='start' (default) launches it and returns a run_id; action='status' polls it (state/phase/cracked keys); action='cancel' stops it. attack='auto' (default) runs a staged plan ordered by cracks-per-second — wordlist → wordlist+rules → 8-digit mask → vendor/ISP default masks → lowercase/alnum masks → combinator — stopping at the first hit; or pick a single mode: 'wordlist', 'rules', 'mask' (needs `mask`), 'combinator'. IMPORTANT ordering reasons: WPA2 validates offline and all-or-nothing (PBKDF2, slow), so wordlists/rules crack far more per second than raw brute force, and a pure-digit mask shorter than 8 can NEVER match (WPA2 keys are ≥8 chars; a 4-digit secret is a WPS PIN, a different online attack). max_runtime=0 means UNLIMITED (there is no 180-min ceiling); any positive value caps total seconds. phase_runtime caps each phase so a staged/unlimited run keeps moving past an infeasible brute phase. Only run on captures from networks you are authorized to test.",
+                "description": "Offline-crack a captured WPA handshake/PMKID (a .cap or .22000 file in the VM, from wifi_capture) with hashcat -m 22000. No radio, no root. Runs DETACHED in the VM so it survives the call: action='start' (default) launches it and returns a run_id; action='status' polls it (state/phase/cracked keys); action='cancel' stops it. attack='auto' (default) runs a staged plan ordered by cracks-per-second: wordlist → wordlist+rules → essid_seed (words built from the network NAME + rules — pass `essid`; catches keys like 'Jpn2024') → digits (8, 9 and 10 digits) → phone_th (10-digit TH mobile, 0+9) → vendor/ISP default masks → lower/alnum 8-char masks → combinator, stopping at the first hit. Or pick a single mode: 'wordlist', 'rules', 'mask' (needs `mask`), 'combinator'. IMPORTANT: WPA2 validates offline and all-or-nothing (PBKDF2, slow), so wordlists/rules/essid_seed crack far more per second than raw brute force; a pure-digit mask shorter than 8 can NEVER match (WPA2 keys are ≥8 chars; a 4-digit secret is a WPS PIN, a different online attack); and the brute masks are fixed-shape — a mixed-case/variable-length key like 'Jpnnnnn19' is caught by rules/essid_seed, NOT by lower/alnum masks (for that exact shape add the opt-in 'mixed9' phase, upper+6 lower+2 digits — huge on CPU). max_runtime=0 means UNLIMITED (no 180-min ceiling); any positive value caps total seconds. phase_runtime caps each phase so a staged/unlimited run keeps moving past an infeasible brute phase. Only run on captures from networks you are authorized to test.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["start", "status", "cancel"], "default": "start", "description": "start a job | poll it | stop it"},
                     "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
                     "capture": {"type": "string", "description": "VM path to the .cap or .22000 (from wifi_capture); required for start"},
                     "attack": {"type": "string", "enum": ["auto", "wordlist", "rules", "mask", "combinator"], "default": "auto", "description": "auto staged plan | single mode"},
+                    "essid": {"type": "string", "description": "the target network name — seeds the auto 'essid_seed' phase (base words from the name, mutated by rules). Optional; that phase is skipped if omitted"},
                     "wordlist": {"type": "string", "description": "VM path to the wordlist (default ~/wordlists/rockyou.txt); for wordlist/rules/combinator/auto"},
-                    "rule": {"type": "string", "description": "VM path to a hashcat rule file (default /usr/share/hashcat/rules/best64.rule); for attack='rules' and the auto 'rules' phase"},
+                    "rule": {"type": "string", "description": "VM path to a hashcat rule file (default /usr/share/hashcat/rules/best64.rule); for attack='rules' and the auto 'rules'/'essid_seed' phases"},
                     "mask": {"type": "string", "description": "hashcat mask for attack='mask', e.g. '?d?d?d?d?d?d?d?d' or '?u?l?l?l?l?d?d?d'"},
-                    "digit_len": {"type": "integer", "minimum": 8, "maximum": 16, "default": 8, "description": "length of the auto 'digits' mask phase (floored at 8 — WPA2 minimum)"},
-                    "phase_order": {"type": "string", "description": "override the auto phase order, e.g. 'wordlist,rules,digits,vendor,lower,loweralnum,combinator'"},
+                    "digit_len": {"type": "integer", "minimum": 8, "maximum": 16, "description": "force the auto 'digits' phase to just this length (floored at 8 — WPA2 minimum). Omit to try 8, 9 and 10"},
+                    "phase_order": {"type": "string", "description": "override the auto phase order; tokens: wordlist, rules, essid_seed, digits, phone_th, vendor, lower, loweralnum, mixed9, combinator (e.g. 'wordlist,rules,essid_seed,digits,phone_th,mixed9')"},
                     "max_runtime": {"type": "integer", "minimum": 0, "default": 0, "description": "max TOTAL seconds; 0 = unlimited (no ceiling). Cancel anytime with action='cancel'"},
                     "phase_runtime": {"type": "integer", "minimum": 0, "default": 3600, "description": "per-phase cap in seconds (0 = none); keeps a staged/unlimited run progressing"},
                     "initial_wait": {"type": "integer", "minimum": 0, "maximum": 120, "default": 15, "description": "seconds to wait in the start call to catch an instant hit before returning 'running'"}},

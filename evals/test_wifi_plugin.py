@@ -121,34 +121,64 @@ class BssidFromWifiAddr(unittest.TestCase):
 
 
 class CrackPlan(unittest.TestCase):
+    # _crack_plan(attack, wordlist, rule, mask, digit_lengths, phase_order, essid="")
     def test_auto_order_is_cracks_per_second_not_keyspace(self):
-        plan = [n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", 8, None)]
-        # dictionary/rules come before any brute mask; exhaustive a-z/alnum are last
+        plan = [n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", None, None, "Jpn")]
+        # dictionary/rules/essid_seed come before any brute mask; exhaustive a-z/alnum are last
         self.assertLess(plan.index("wordlist"), plan.index("digits8"))
         self.assertLess(plan.index("rules"), plan.index("lower8"))
+        self.assertLess(plan.index("essid_seed"), plan.index("digits8"))
         self.assertLess(plan.index("digits8"), plan.index("lower8"))
         self.assertIn("combinator", plan)
 
+    def test_auto_tries_digit_lengths_8_9_10_and_phone(self):
+        plan = [n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", None, None, "Jpn")]
+        self.assertEqual([n for n in plan if n.startswith("digits")], ["digits8", "digits9", "digits10"])
+        self.assertIn("phone_th", plan)  # 10-digit TH mobile
+
+    def test_explicit_digit_len_overrides_the_range(self):
+        plan = [n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", [10], ["digits"], "")]
+        self.assertEqual(plan, ["digits10"])
+
     def test_digit_mask_floored_at_wpa2_minimum(self):
         # a 4-digit secret can never match a WPA2 handshake (min 8) -> floored, not run as ?d*4
-        plan = ap._crack_plan("auto", "~/wl", "r", "", 4, ["digits"])
-        self.assertEqual([n for n, _ in plan], ["digits8"])
+        self.assertEqual([n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", [4], ["digits"], "")], ["digits8"])
+
+    def test_essid_seed_skipped_without_essid_but_present_with_one(self):
+        self.assertEqual(ap._crack_plan("auto", "~/wl", "r", "", None, ["essid_seed"], ""), [])
+        self.assertEqual([n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", None, ["essid_seed"], "Jpn")],
+                         ["essid_seed"])
+
+    def test_essid_seed_words_from_network_name(self):
+        words = ap._essid_seed_words("Jpn_5.G")
+        self.assertIn("Jpn", words)       # split on separators
+        self.assertIn("jpn", words)       # lowercased variant (rules capitalize / append later)
+        self.assertEqual(ap._essid_seed_words(""), [])
+
+    def test_mixed9_is_opt_in_not_default(self):
+        self.assertNotIn("mixed9", [n for n, _ in ap._crack_plan("auto", "~/wl", "r", "", None, None, "x")])
+        plan = ap._crack_plan("auto", "~/wl", "r", "", None, ["mixed9"], "")
+        self.assertEqual([n for n, _ in plan], ["mixed9"])
+        self.assertIn("?u?l?l?l?l?l?l?d?d", plan[0][1])  # upper + 6 lower + 2 digits
 
     def test_single_mode_is_one_phase(self):
-        self.assertEqual([n for n, _ in ap._crack_plan("mask", "~/wl", "r", "?d?d?d?d?d?d?d?d", 8, None)], ["mask"])
-        self.assertEqual(ap._crack_plan("mask", "~/wl", "r", "", 8, None), [])  # mask mode needs a mask
+        self.assertEqual([n for n, _ in ap._crack_plan("mask", "~/wl", "r", "?d?d?d?d?d?d?d?d", None, None)], ["mask"])
+        self.assertEqual(ap._crack_plan("mask", "~/wl", "r", "", None, None), [])  # mask mode needs a mask
 
     def test_driver_is_detached_bounded_and_stops_on_crack(self):
-        plan = ap._crack_plan("auto", "~/wordlists/rockyou.txt", "/usr/share/hashcat/rules/best64.rule", "", 8, None)
-        s = ap._crack_launch_script("/tmp/aunda_wifi/crack-deadbeef12", "/tmp/x-01.cap", 0, 3600, plan)
+        plan = ap._crack_plan("auto", "~/wordlists/rockyou.txt", "/usr/share/hashcat/rules/best64.rule",
+                              "", None, None, "Jpn")
+        seed = ap._essid_seed_words("Jpn")
+        s = ap._crack_launch_script("/tmp/aunda_wifi/crack-deadbeef12", "/tmp/x-01.cap", 0, 3600, plan, seed)
         self.assertIn("setsid nohup bash", s)                 # survives the SSH call
         self.assertIn("--runtime $RT", s)                     # honours the (optional) budget
         self.assertIn('echo cracked > "$JOB/state"', s)       # first hit stops the plan
+        self.assertIn('> "$SEED"', s)                         # essid_seed wordlist is written
         self.assertIn("-m 22000", s)
 
     def test_wordlist_tilde_expands_in_vm(self):
         # a leading ~/ must become $HOME/ in-VM, not a frozen literal, yet still be injection-safe
-        _, spec = ap._crack_plan("wordlist", "~/wordlists/rockyou.txt", "r", "", 8, None)[0]
+        _, spec = ap._crack_plan("wordlist", "~/wordlists/rockyou.txt", "r", "", None, None)[0]
         self.assertIn('"$HOME"/', spec)
         self.assertNotIn("'~/wordlists", spec)
 
