@@ -123,10 +123,16 @@ The options come straight from the `methods` result — the user selects (no typ
 Whether that selection renders as an arrow-key menu depends on the front-end; the tool only supplies
 the choices.
 
-## Step 5b2 — ask what the user KNOWS, to narrow the attack (best practice)
-Before committing to a long run, ask the few clarifying questions that actually change the attack —
-only the relevant ones, offered as choices (not free typing). Each answer shrinks the keyspace, often
-by orders of magnitude:
+## Step 5b2 — ask what the user KNOWS, to narrow the attack (MANDATORY before cracking)
+> **HARD RULE — never jump from capture straight to `action='start'`.** The moment you have a
+> crackable capture (`hash22000_ready: true`), you MUST first (1) ask the clarifying questions
+> below, then (2) call `wifi_crack(action='advise', hints={...})`, then (3) show the user its `why`
+> + `eta` and get a go-ahead — and only then call `action='start'`. The one exception: the user
+> already told you the shape, or explicitly said "just auto / don't ask" — then skip to
+> `attack='auto'`. Do not silently pick an attack for them; asking first is the point of this step.
+
+Ask the few clarifying questions that actually change the attack — only the relevant ones, offered
+as choices (not free typing). Each answer shrinks the keyspace, often by orders of magnitude:
 - **Length** — exact (e.g. 8), a range (8–10), or unknown? (WPA2 is always ≥8.)
 - **Characters** — digits only / lowercase only / lower+digits / has UPPER / has symbols / unknown?
 - **Structure** — known start (e.g. begins with the network name or a capital), known end (a year,
