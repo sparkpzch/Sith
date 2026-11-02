@@ -13,6 +13,10 @@ prerequisites:
 
 # Sith Flow
 
+Software implementation uses the separate `pstack` skill and code_run.py, not this artifact
+runner. Flow may synthesize supplied engineering evidence into a report, but does not own
+the coding retry loop or independently prove application behavior.
+
 Use `sith_flow` for structured plans and artifact generation. Quick questions and short
 standalone drafts can stay in the current chat. Choose only the roles the task needs:
 Router, Planner, Worker, Reviewer, Reporter. Multiple roles may share the current model;

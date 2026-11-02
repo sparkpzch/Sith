@@ -1,5 +1,30 @@
 # Sith Flow + Sith
 
+## PStack สำหรับ Hermes — เส้นทางงานซอฟต์แวร์
+
+Sith เลือกเส้นทางตามงาน: **วิจัย/รายงาน → Sith Flow**, **ซอฟต์แวร์ → PStack → code_run.py**,
+**security audit จริง → Aunda**. PStack เป็นการปรับแนวคิดของ Lauren Tan ให้ใช้เครื่องมือ Hermes
+แยกจากตัวรัน Flow ไม่ติดตั้ง Cursor plugin หรือเปลี่ยนโมเดลของผู้ใช้
+
+เริ่มด้วย 3 playbooks: `bug-fix`, `feature` (รวม refactor), `performance`.
+Sith โหลด skill `pstack` เฉพาะงานโค้ด ใช้การเลือก engine และสิทธิ์เดิม ไม่ถามซ้ำหรือเพิ่ม retry loop
+ตัว harness ยังเป็นผู้คุม snapshot, locked checks, regression, review และขีดจำกัดรอบ
+
+```sh
+scripts/code_run.py --playbooks  # อ่านรายการ ไม่เรียกโมเดล
+scripts/code_run.py --workdir /absolute/project --model local --playbook bug-fix \
+  --check 'python3 -m pytest -q' --runtime-check 'python3 scripts/verify_app.py' <<'BRIEF'
+แก้บั๊กตามขั้นตอนที่ระบุ พร้อมทดลองเส้นทางเดิมและเก็บหลักฐาน
+BRIEF
+```
+
+คำสั่งเป็นตัวอย่าง: ต้องมี helper ที่ตรวจพฤติกรรมจริงของโปรเจกต์นั้น `--runtime-check`
+ใช้ sandbox และชุดตรวจที่ล็อกเดิม ถ้าไม่ระบุหรือรันไม่ได้ งาน PStack จะไม่เป็น PASS เพียงเพราะ
+unit tests ผ่าน; ดู `runtime_verification` และ logs ในผลลัพธ์ คำสั่งที่ผ่านพิสูจน์เฉพาะสิ่งที่มัน assert
+การเลือก playbook เป็นคำแนะนำให้ engine ไม่ใช่หลักฐานว่า engine ทำทุกขั้นตอนจริง
+
+คู่มือ: [PStack สำหรับ Hermes](docs/pstack-hermes.md).
+
 ## Sith Flow — workflow ใหม่
 
 ใช้ `sith-flow` สำหรับแผนแบบมีโครงสร้างและ artifact workflows; `hflow flow` เป็น alias

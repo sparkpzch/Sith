@@ -1299,6 +1299,56 @@ class CodeRun(unittest.TestCase):
         code, out = self.run_("codex:CODEX", "--check", "grep -qx 42 out.txt", fake_codex_mode="good")
         self.assertEqual((code, out["verdict"], out["session_id"]), (0, "PASS", "cx1"))
 
+    def test_pstack_requires_runtime_proof_and_keeps_checks_on_followup(self):
+        _, first = self.run_("local", "--playbook", "bug-fix", "--check", "grep -qx 42 out.txt",
+                             fake_hermes_mode="good")
+        self.assertEqual(first["verdict"], "UNVERIFIED")
+        self.assertEqual(first["runtime_verification"]["status"], "unverified")
+        self.assertEqual(first["workflow"]["playbook"], "bug-fix")
+        # Fixture output is a stand-in for a real app-driving check, not a live model trial.
+        runtime = "python3 -c 'from pathlib import Path; assert Path(\"out.txt\").read_text().strip() == \"42\"'"
+        code, fixed = self.run_("local", "--runtime-check", runtime, fake_hermes_mode="good")
+        self.assertEqual((code, fixed["verdict"]), (0, "PASS"))
+        self.assertEqual(fixed["workflow"]["playbook"], "bug-fix")
+        self.assertEqual(fixed["runtime_verification"]["status"], "pass")
+        self.assertEqual(len(fixed["checks"]), 2)
+        self.assertIn("PStack for Hermes: bug-fix", (self.home / "brief.txt").read_text())
+        # A new task may retain old locked checks, but old proof cannot cover its new goal.
+        _, next_task = self.run_("local", "--playbook", "feature", fake_hermes_mode="good")
+        self.assertEqual(next_task["verdict"], "UNVERIFIED")
+        self.assertEqual(next_task["runtime_verification"]["checks"], [])
+
+    def test_pstack_runtime_failure_uses_existing_stop_loop(self):
+        runtime = "grep -qx 99 out.txt"
+        _, first = self.run_("local", "--playbook", "feature", "--runtime-check", runtime,
+                             fake_hermes_mode="good")
+        self.assertEqual((first["verdict"], first["runtime_verification"]["status"]), ("FAIL", "fail"))
+        _, second = self.run_("local", fake_hermes_mode="good")
+        self.assertEqual(second["verdict"], "STOP_NO_PROGRESS")
+        self.assertEqual(second["runtime_verification"]["checks"][0]["check"], runtime)
+        self.assertEqual(second["workflow"]["playbook"], "feature")
+
+    def test_pstack_plan_is_read_only_and_playbook_survives_execution(self):
+        _, plan = self.run_("local", "--plan", "--playbook", "performance", fake_hermes_mode="good")
+        self.assertEqual(plan["verdict"], "PLAN_READY")
+        self.assertFalse((self.work / "out.txt").exists())
+        self.assertIn("Planning only", (self.home / "brief.txt").read_text())
+        _, execution = self.run_("local", "--runtime-check", "grep -qx 42 out.txt", fake_hermes_mode="good")
+        self.assertEqual(execution["verdict"], "PASS")
+        self.assertEqual(execution["workflow"]["playbook"], "performance")
+
+    def test_pstack_listing_does_not_dispatch(self):
+        code, books = self.call("--playbooks")
+        self.assertEqual(code, 0)
+        self.assertEqual(set(books), {"bug-fix", "feature", "performance"})
+        self.assertFalse((self.home / "brief.txt").exists())
+
+    def test_pstack_rejects_nonterminating_runtime_check(self):
+        code, out = self.run_("local", "--playbook", "feature", "--runtime-check", "python3 -m http.server")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out["verdict"], "ERROR")
+        self.assertFalse((self.home / "brief.txt").exists())
+
     def test_provider_down_lists_alternatives_and_falls_back(self):
         code, out = self.run_("api", "--check", "grep -qx 42 out.txt", fake_hermes_mode="good")
         self.assertEqual((code, out["verdict"]), (9, "PROVIDER_DOWN"))

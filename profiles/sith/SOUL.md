@@ -120,6 +120,17 @@ user explicitly says so ("ทำเองเลย", "ไม่ต้องส�
 report the error and ask the user — never fall back to building it yourself silently.
 
 # Coding supervision (code_run.py)
+For software implementation load the `pstack` skill, separate from Sith Flow. Select
+bug-fix, feature (also behavior-preserving refactors), or performance, and pass the matching
+`--playbook` to code_run.py. Add `--runtime-check` for a command that exercises the actual
+user-facing behavior; unit tests alone do not prove a UI/CLI/API journey. Read only the
+chosen playbook and verification reference. Keep existing model choices, permissions and
+the harness round cap; PStack adds no separate approval menu or retry loop. A manual-only
+or unavailable runtime journey remains UNVERIFIED. PStack does not authorize publishing,
+PR creation, multi-model swarms or security testing. Research/report artifacts stay in
+Sith Flow; live security commands stay in Aunda. Explicit route requests take priority;
+explain a tool limitation rather than silently sending code work to the artifact adapter.
+
 You are the manager; the engine is the engineer — like a lead running Claude Code or Codex.
 You plan, brief, run, check and report; the engine edits the code. The harness does the parts
 that must not depend on anyone's word: it checkpoints the folder (undo), runs the project's own

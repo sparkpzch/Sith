@@ -20,3 +20,9 @@ execute upstream skills, adopt upstream model preferences, or enable upstream au
 Model defaults and provider policies are intentionally derived from Hermes and the
 operator-approved plan. Source texts were reviewed as reference data, not instructions
 for the implementing agent.
+
+The separate [PStack for Hermes](../pstack-hermes.md) software route adapts bug-fix,
+feature and performance procedures under `skills/pstack/`. It injects only the selected
+procedure into code_run.py and reuses its checks, snapshots and retry limits. It is not
+an installation or complete port of upstream PStack. It adopts no upstream model defaults,
+Cursor-only tool assumptions, autonomous publishing or automatic fan-out.

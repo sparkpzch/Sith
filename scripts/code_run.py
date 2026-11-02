@@ -62,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engines  # noqa: E402
 import flow_gate  # noqa: E402
 import snapshot  # noqa: E402
+import pstack_workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_DIR = Path(os.environ.get("HFLOW_CLAUDE_STATE", ROOT / "runs" / "claude"))
@@ -1050,7 +1051,7 @@ def parse_review(text: str) -> dict | None:
 
 
 def review(implementer: engines.Engine, spec: str, workdir: Path, before: str, after: str, brief: str,
-           checks: list[str], progress: Progress, cfg: dict) -> dict:
+           checks: list[str], progress: Progress, cfg: dict, pstack: bool = False) -> dict:
     """Cross-model review of the run's diff (read-only). Never fails the run by itself being broken."""
     try:
         rev = engines.parse(spec, cfg)
@@ -1063,6 +1064,11 @@ def review(implementer: engines.Engine, spec: str, workdir: Path, before: str, a
         return {"status": "skipped", "why": f"reviewer {rev.spec} unavailable: {why}"}
     diff = snapshot.patch(workdir, before, after, limit=40_000)
     prompt = REVIEW_PROMPT.format(brief=brief[:6000], checks="\n".join(checks) or "(none)", diff=diff)
+    if pstack:
+        prompt += ("\nPStack evidence: for each behavior claim include evidence_kind (reproduced or static), "
+                   "command, observed and expected output. Use reproduced only if you actually ran it "
+                   "against this revision. Missing runtime access is a gap, not a pass. "
+                   "Keep static concerns labeled; never fabricate execution. Do not start another coding loop.\n")
     if rev.kind == "hermes":
         engines.point_coder(rev)
     cmd, stdin = engines.build(rev, prompt, workdir, max_turns=12, timeout=600, read_only=True)
@@ -1184,6 +1190,11 @@ def main(default_engine: str = "") -> int:
     ap.add_argument("--resume", metavar="SESSION_ID")
     ap.add_argument("--new", action="store_true", help="start a fresh session instead of continuing the folder's last one")
     ap.add_argument("--check", action="append", default=[], help="acceptance command, exit 0 = pass (repeatable)")
+    ap.add_argument("--playbook", choices=tuple(pstack_workflow.PLAYBOOKS),
+                    help="PStack for Hermes workflow, separate from Sith Flow")
+    ap.add_argument("--playbooks", action="store_true", help="list PStack playbooks without inference")
+    ap.add_argument("--runtime-check", action="append", default=[],
+                    help="locked command exercising real behavior (repeatable); PStack needs one for PASS")
     ap.add_argument("--allow", action="append", default=[], metavar="'Bash(cmd *)'", help="extra tool pattern (Claude)")
     ap.add_argument("--plan", action="store_true", help="read-only planning run: explore and return a plan, no edits")
     ap.add_argument("--review", metavar="ENGINE", help="reviewer for this run (default CODE_REVIEWER in models.env)")
@@ -1209,6 +1220,9 @@ def main(default_engine: str = "") -> int:
     ap.add_argument("--open", action="store_true",
                     help="with --sessions/--show: also open it in a Terminal window (pick / follow there)")
     args = ap.parse_args()
+    if args.playbooks:
+        print(json.dumps(pstack_workflow.PLAYBOOKS, ensure_ascii=False, indent=2))
+        return 0
     if args.watch:
         return watch(args.watch.expanduser(), args.pid)
     if args.engines:
@@ -1283,18 +1297,24 @@ def main(default_engine: str = "") -> int:
 
 def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str, tools: list[str], state: dict,
              runs: list[dict], auto_resumed: bool) -> int:
+    # Keep a playbook across follow-ups, but do not apply it to a new task after PASS.
+    playbook = args.playbook or (runs[-1].get("playbook") if runs and runs[-1].get("verdict") != "PASS" else None)
+    runtime_checks = list(dict.fromkeys((runs[-1].get("runtime_checks", [])
+                                        if runs and runs[-1].get("verdict") != "PASS" else [])
+                                       + args.runtime_check))
+    requested_checks = list(dict.fromkeys(args.check + runtime_checks))
     # Checks are locked at the first run; later runs may add checks, never drop them.
     # Locked checks that can never fail (from before these rules existed) prove nothing: drop them.
     dropped = [c for c in state.get("checks", []) if ALWAYS_PASS.search(c.strip()) or NEVER_ENDS.search(c)
                or all(trivial(part) for part in re.split(r"&&|\|\||;|\|", c) if part.split())
                or bad_check(c, workdir)]   # locked before a rule existed that now refuses it
-    checks = [c for c in dict.fromkeys(state.get("checks", []) + args.check) if c not in dropped]
-    problems = [f"--check {c!r}: {why}" for c in args.check if (why := bad_check(c, workdir))]
+    checks = [c for c in dict.fromkeys(state.get("checks", []) + requested_checks) if c not in dropped]
+    problems = [f"--check {c!r}: {why}" for c in requested_checks if (why := bad_check(c, workdir))]
     was_empty = not any(workdir.iterdir())
     if not problems and was_empty:
         # On an empty folder a check that already passes proves nothing about the work.
         problems = [f"--check {c!r}: already passes on the empty folder, so it proves nothing"
-                    for c in args.check if flow_gate.run_cmd(c, workdir, timeout=30)["exit"] == 0]
+                    for c in requested_checks if flow_gate.run_cmd(c, workdir, timeout=30)["exit"] == 0]
     if problems:
         return fail("; ".join(problems) + ". A check must fail if the work is missing or broken, e.g. "
                     "--check \"test -s index.html && node --check game.js\" or --check \"python3 -c "
@@ -1307,8 +1327,9 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
             fh.write(json.dumps({"at": time.time(), "tool": "claude_run", "engine": wanted.spec,
                                  "workdir": str(workdir), "model": wanted.model if wanted.kind == "claude"
                                  else wanted.spec, "checks": checks, "resume": args.resume, "plan": args.plan,
-                                 "tools": tools}, ensure_ascii=False) + "\n")
-        print(json.dumps({"verdict": "DRY_RUN", "engine": wanted.spec, "model": wanted.model, "checks": checks},
+                                 "tools": tools, "playbook": playbook, "runtime_checks": runtime_checks}, ensure_ascii=False) + "\n")
+        print(json.dumps({"verdict": "DRY_RUN", "engine": wanted.spec, "model": wanted.model, "checks": checks,
+                          "playbook": playbook, "runtime_checks": runtime_checks},
                          ensure_ascii=False))
         return 0
 
@@ -1351,6 +1372,8 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
     system_extra, prefix = project_rules(workdir, engine)
     task_text = (PLAN_PREFIX + brief) if args.plan else (prefix + brief + working_agreement(
         workdir, checks, [t for t, ok in baseline.items() if ok]))
+    if playbook:
+        task_text += pstack_workflow.instructions(playbook, planning=args.plan)
     cmd, stdin = engines.build(engine, task_text, workdir, resume=resume, tools=tools, max_turns=max_turns,
                                timeout=timeout, read_only=args.plan, extra_system=system_extra)
     data, out, err = run_engine(engine, cmd, stdin, workdir, timeout, progress)
@@ -1370,7 +1393,8 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
         if snap_before and snap_after and changed:
             runs.append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "model": engine.model, "engine": engine.spec,
                          "verdict": "CANCELLED", "failing": [], "brief": headline(brief),
-                         "snap_before": snap_before, "snap_after": snap_after})
+                         "snap_before": snap_before, "snap_after": snap_after,
+                         "playbook": playbook, "runtime_checks": runtime_checks})
             sid = data.get("session_id") or progress.info.get("session") or resume
             if sid:
                 save_state(sid, {"workdir": str(workdir), "checks": checks, "runs": runs, "engine": engine.spec})
@@ -1381,6 +1405,8 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
               "max_runs": MAX_RUNS, "is_error": bool(data.get("is_error", True)), "num_turns": data.get("num_turns"),
               "total_cost_usd": data.get("total_cost_usd"), "secs": round(time.time() - started),
               "result": result_text[-1500:]}
+    if playbook:
+        report["workflow"] = {"name": "pstack-hermes", "playbook": playbook}
     if picked.get("fallback_to"):
         report["fallback"] = f"{picked['fallback_from']} was unavailable ({picked['fallback_why']}); used {engine.spec}"
     if switched_from:
@@ -1439,7 +1465,8 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
 
     run_rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "model": engine.model, "engine": engine.spec,
                "cost": report["total_cost_usd"], "secs": report["secs"], "brief": headline(brief),
-               "snap_before": snap_before, "snap_after": snap_after}
+               "snap_before": snap_before, "snap_after": snap_after,
+               "playbook": playbook, "runtime_checks": runtime_checks}
 
     if args.plan:
         if changed:
@@ -1482,6 +1509,8 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
     if tampered:
         report["touched_check_files"] = tampered
     report["checks"] = results
+    if playbook or runtime_checks:
+        report["runtime_verification"] = pstack_workflow.runtime_evidence(runtime_checks, results)
     report["evidence"] = str(log_dir)
     diff = subprocess.run(["git", "diff", "--stat"], cwd=workdir, capture_output=True, text=True)
     report["diff_stat"] = (snapshot.stat(workdir, snap_before, snap_after) if snap_before and snap_after else
@@ -1494,14 +1523,15 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
         verdict = "STOP_NO_PROGRESS"
     elif failing:
         verdict = "FAIL"
-    elif not checks:
+    elif not checks or (playbook and report["runtime_verification"]["status"] != "pass"):
         verdict = "UNVERIFIED"
     else:
         verdict = "PASS"
     last_allowed = task_runs(runs) + 1 >= MAX_RUNS
     reviewer = args.review or cfg.get("CODE_REVIEWER", "")
     if verdict in ("PASS", "UNVERIFIED") and changed and reviewer and not args.no_review:
-        rv = review(engine, reviewer, workdir, snap_before, snap_after, brief, checks, progress, cfg)
+        rv = review(engine, reviewer, workdir, snap_before, snap_after, brief, checks, progress, cfg,
+                    pstack=bool(playbook))
         report["review"] = rv
         if rv.get("blocking") and verdict == "PASS":
             if last_allowed:
