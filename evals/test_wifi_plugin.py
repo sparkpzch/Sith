@@ -369,6 +369,55 @@ class WifiLocateGate(unittest.TestCase):
         self.assertIn("BSSID", res.get("error", ""))
 
 
+class CaptureDetached(unittest.TestCase):
+    def test_launch_script_is_detached_with_marker(self):
+        s = ap._cap_launch_script("/tmp/aunda_wifi/abc123", "echo MON=wlan0mon")
+        self.assertIn("setsid nohup bash", s)
+        self.assertIn("/tmp/aunda_wifi/abc123.stdout", s)
+        self.assertIn("__CAP_DONE__", s)
+        self.assertIn("STARTED", s)
+
+    def test_meta_roundtrip_and_path_guard(self):
+        rid = "deadbeef1234"
+        ap._cap_meta_save(rid, {"bssid": "aa:bb", "method": "pmkid"})
+        self.assertEqual((ap._cap_meta_load(rid) or {}).get("method"), "pmkid")
+        p = ap._cap_meta_path(rid)
+        if p and p.exists():
+            p.unlink()
+        self.assertIsNone(ap._cap_meta_path("../etc/passwd"))
+
+    def _patch(self):
+        o = (ap._save_artifact, ap._audit, ap._vm_name)
+        ap._save_artifact = lambda *a, **k: None
+        ap._audit = lambda *a, **k: None
+        ap._vm_name = lambda ctx: "Kali"
+        self.addCleanup(lambda: (setattr(ap, "_save_artifact", o[0]),
+                                 setattr(ap, "_audit", o[1]), setattr(ap, "_vm_name", o[2])))
+
+    def test_finish_builds_handshake_record(self):
+        self._patch()
+        class C:
+            def get_config(self, k, default=None): return "Kali" if k == "vm" else default
+        sout = "MON=wlan0mon\nSEEN=yes\nHANDSHAKE=yes\nHASH22000=yes\nPOWERSAVE=off\n__CAP_DONE__"
+        r = json.loads(ap._capture_finish(C(), "abc123", "s", "/tmp/aunda_wifi/abc123", sout,
+                       {"bssid": "58:d3:12:ad:4d:2a", "essid": "Jpn", "deauth": False,
+                        "method": "handshake", "chan": 6, "iface": "wlan0", "mode": "auto"}))
+        self.assertTrue(r["handshake_captured"])
+        self.assertTrue(r["hash22000_ready"])
+        self.assertIn("VM", r["runs_on"])
+        self.assertEqual(r["capture_22000"], "/tmp/aunda_wifi/abc123.22000")
+
+    def test_finish_builds_pmkid_record(self):
+        self._patch()
+        class C:
+            def get_config(self, k, default=None): return default
+        sout = "RC=0\nHASH22000=yes\nPMKID=yes\n__CAP_DONE__"
+        r = json.loads(ap._capture_finish(C(), "abc123", "s", "/tmp/aunda_wifi/abc123", sout,
+                       {"method": "pmkid", "bssid": "x", "essid": "", "chan": 6}))
+        self.assertTrue(r["pmkid_captured"])
+        self.assertEqual(r["method"], "pmkid")
+
+
 class RunsOnBadge(unittest.TestCase):
     def test_badge_distinguishes_vm_and_mac(self):
         self.assertIn("Mac", ap._runs_on(None, "mac"))

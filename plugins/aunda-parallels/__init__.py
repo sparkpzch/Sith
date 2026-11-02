@@ -858,8 +858,176 @@ def _same_router_aps(aps, mac):
     return [ap for ap in (aps or []) if _router_prefix(ap["bssid"]) == pfx]
 
 
+def _cap_meta_path(run_id):
+    if not re.fullmatch(r"[0-9a-f]{6,32}", run_id or ""):
+        return None
+    return Path(os.path.expanduser(f"~/.aunda/cap-{run_id}.json"))
+
+
+def _cap_meta_save(run_id, meta):
+    p = _cap_meta_path(run_id)
+    if not p:
+        return
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(meta))
+    except Exception:
+        pass
+
+
+def _cap_meta_load(run_id):
+    p = _cap_meta_path(run_id)
+    try:
+        return json.loads(p.read_text()) if p else None
+    except Exception:
+        return None
+
+
+def _cap_launch_script(out, script):
+    """Run a capture/pmkid script DETACHED in the VM (so the SSH call returns at once and never
+    stalls the gateway event loop). Its key=value stdout goes to <out>.stdout; a final marker and
+    the process-alive check let wifi_capture(action='status') tell running from done."""
+    jq = shlex.quote(out)
+    body = script + '\necho __CAP_DONE__\n'
+    return ("set +e\n"
+            f"mkdir -p {shlex.quote(_WIFI_CAP_DIR)}\n"
+            f"cat > {jq}.sh <<'AUNDA_CAP_EOF'\n{body}\nAUNDA_CAP_EOF\n"
+            f"if command -v setsid >/dev/null 2>&1; then setsid nohup bash {jq}.sh > {jq}.stdout 2>&1 &\n"
+            f"else nohup bash {jq}.sh > {jq}.stdout 2>&1 & fi\n"
+            f"echo $! > {jq}.pgid\n"
+            "echo STARTED\n")
+
+
+def _cap_read(ctx, out, timeout=30):
+    """(stdout, alive, done) for a detached capture. done = finished marker present OR process gone."""
+    jq = shlex.quote(out)
+    s = (f'echo __O_BEGIN__\ncat {jq}.stdout 2>/dev/null\necho __O_END__\n'
+         f'PG=$(cat {jq}.pgid 2>/dev/null)\n'
+         f'if [ -n "$PG" ] && kill -0 "$PG" 2>/dev/null; then echo ALIVE=yes; else echo ALIVE=no; fi\n')
+    o = (_ssh_exec(ctx, s, timeout).stdout or "")
+    stdout = o.split("__O_BEGIN__", 1)[-1].split("__O_END__", 1)[0] if "__O_BEGIN__" in o else ""
+    alive = "ALIVE=yes" in o
+    done = ("__CAP_DONE__" in stdout) or not alive
+    return stdout.strip("\n"), alive, done
+
+
+def _capture_finish(ctx, run_id, session_id, out, sout, meta):
+    """Parse a finished capture's stdout and build the result record (handshake or pmkid)."""
+    bssid = meta.get("bssid", "")
+    essid = meta.get("essid", "") or ""
+    deauth = bool(meta.get("deauth"))
+    method = meta.get("method", "handshake")
+    chan = meta.get("chan")
+    iface = meta.get("iface", "wlan0")
+    mode = meta.get("mode")
+
+    if method == "pmkid":
+        p = dict(line.split("=", 1) for line in sout.splitlines()
+                 if "=" in line and line.split("=", 1)[0] in ("HASH22000", "PMKID", "RC"))
+        hash_ok = p.get("HASH22000") == "yes"
+        pmkid = p.get("PMKID") == "yes"
+        record = {"run_id": run_id, "session_id": session_id, "event": "wifi_capture", "approval": mode,
+                  "runs_on": _runs_on(ctx, "vm"),
+                  "method": "pmkid", "bssid": bssid, "essid": essid, "channel": chan, "deauth": False,
+                  "backend": "parallels", "vm": _vm_name(ctx),
+                  "pmkid_captured": pmkid, "handshake_captured": False, "hash22000_ready": hash_ok,
+                  "capture_pcapng": f"{out}.pcapng", "capture_22000": f"{out}.22000" if hash_ok else None,
+                  "ts": time.time(), "raw_tail": sout.strip()[-400:]}
+        if not hash_ok:
+            record["warning"] = ("No PMKID/EAPOL captured. The AP may not expose a PMKID (WPA3-SAE, PMF, or "
+                                 "PMKID disabled) — try method='handshake' with deauth while a client is "
+                                 "connected, move closer, or confirm the channel. Note: hcxdumptool is "
+                                 "unreliable inside a VM; if it errors, capture a handshake instead.")
+        _save_artifact(ctx, session_id, record)
+        _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session_id": session_id, "event": "wifi_capture",
+                     "bssid": bssid, "approval": mode, "method": "pmkid", "hash22000_ready": hash_ok})
+        return json.dumps(record, ensure_ascii=False)
+
+    parsed = dict(line.split("=", 1) for line in sout.splitlines() if "=" in line and line.split("=", 1)[0]
+                  in ("MON", "CH", "SEEN", "OBSERVED_ESSID", "HANDSHAKE", "HASH22000", "POWERSAVE", "INJECTION"))
+    handshake = parsed.get("HANDSHAKE") == "yes"
+    hash_ok = parsed.get("HASH22000") == "yes"
+    seen = parsed.get("SEEN")
+    observed_essid = (parsed.get("OBSERVED_ESSID") or "").strip()
+    injection = parsed.get("INJECTION")
+    power_save = parsed.get("POWERSAVE")
+    record = {"run_id": run_id, "session_id": session_id, "event": "wifi_capture", "approval": mode,
+              "runs_on": _runs_on(ctx, "vm"),
+              "bssid": bssid, "essid": essid, "channel": parsed.get("CH") or chan, "deauth": deauth,
+              "backend": "parallels", "vm": _vm_name(ctx), "monitor_iface": parsed.get("MON"),
+              "bssid_seen_on_air": None if seen is None else seen == "yes", "observed_essid": observed_essid,
+              "handshake_captured": handshake, "hash22000_ready": hash_ok,
+              "injection": injection, "power_save": power_save,
+              "capture_cap": f"{out}-01.cap", "capture_22000": f"{out}.22000" if hash_ok else None,
+              "ts": time.time(), "raw_tail": sout.strip()[-400:]}
+    _save_artifact(ctx, session_id, record)
+    _audit(ctx, {k: record[k] for k in ("ts", "run_id", "session_id", "event", "bssid", "approval",
+                                        "handshake_captured", "hash22000_ready")})
+    if parsed.get("MON") == "NONE":
+        record["error"] = "monitor mode could not be enabled (adapter passed through to the VM? driver loaded?)"
+    elif seen == "no":
+        aps, _tail = _scan_aps(ctx, iface)
+        siblings = _same_router_aps(aps, bssid)
+        record["related_bssids"] = siblings
+        if siblings:
+            shown = ", ".join(f"{a['bssid']} (essid='{a['essid'] or '?'}' ch {a['channel'] or '?'})"
+                              for a in siblings)
+            record["error"] = (f"BSSID {bssid} is not on air, but the same router is broadcasting: {shown}. "
+                               "Capture the one you want by its real BSSID (add it to wifi-scope first), or "
+                               f"call wifi_capture(essid=...) to let the tool resolve it. Do NOT deauth {bssid}.")
+        else:
+            record["error"] = (f"BSSID {bssid} was not seen on air, and no AP sharing its router prefix "
+                               f"({_router_prefix(bssid)}:xx) is in range either. Check the address, the "
+                               "adapter's band (2.4 vs 5 GHz), range, or whether the AP is powered on.")
+    elif deauth and injection == "fail" and not handshake:
+        record["error"] = ("Adapter INJECTION FAILED — the deauth frames were not transmitted, so no "
+                           "handshake could be forced (this is the driver/adapter, not a missing client). "
+                           "The RTL8821CU 'rtw88' driver is a known-bad injector. Fix: use an "
+                           "injection-capable adapter/driver (e.g. the morrownr/8821cu DKMS driver, or an "
+                           "Alfa AWUS036ACH / mt7612u), or try a clientless PMKID capture instead.")
+    elif not handshake and seen == "yes":
+        record["warning"] = ("On air but no handshake captured. If a client is connected, pass its MAC as "
+                             "`client` and enable deauth; if NO client is associated, deauth cannot help — "
+                             "use method='pmkid' (clientless) instead.")
+        if power_save == "on":
+            record["warning"] += " Note: power_save is still ON (could not disable it) — frames may be dropped."
+    elif observed_essid and essid and observed_essid.lower() != essid.lower():
+        record["warning"] = (f"BSSID {bssid} is on air but broadcasts ESSID '{observed_essid}', not the "
+                             f"'{essid}' you named — confirm this is the intended network before cracking.")
+    return json.dumps(record, ensure_ascii=False)
+
+
 def wifi_capture(ctx, args, session_id="", **kwargs):
-    """Capture a WPA handshake / PMKID from an AUTHORIZED AP (BSSID/ESSID must be in wifi-scope)."""
+    """Capture a WPA handshake / PMKID from an AUTHORIZED AP, DETACHED in the VM (so it never stalls
+    the gateway). action='start' launches + briefly polls; 'status' polls; 'cancel' stops."""
+    action = (args.get("action") or "start").strip().lower()
+    if action not in ("start", "status", "cancel"):
+        action = "start"
+
+    # ---- poll / stop a running detached capture ----
+    if action in ("status", "cancel"):
+        run_id = (args.get("run_id") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{6,32}", run_id):
+            return json.dumps({"error": "status/cancel needs the run_id returned by action='start'."})
+        out = f"{_WIFI_CAP_DIR}/{run_id}"
+        ok_vm, detail = _vm_reachable(ctx)
+        if not ok_vm:
+            return json.dumps({"error": f"Kali VM unreachable — {detail}", "run_id": run_id})
+        if action == "cancel":
+            jq = shlex.quote(out)
+            _ssh_exec(ctx, (f'PG=$(cat {jq}.pgid 2>/dev/null); if [ -n "$PG" ]; then kill -TERM -"$PG" 2>/dev/null; '
+                            f'pkill -TERM -P "$PG" 2>/dev/null; kill -TERM "$PG" 2>/dev/null; fi; echo CANCELED'), 30)
+            _audit(ctx, {"ts": time.time(), "run_id": run_id, "session_id": session_id,
+                         "event": "wifi_capture", "status": "canceled"})
+            return json.dumps({"run_id": run_id, "state": "canceled", "message": "Capture signalled to stop."})
+        stdout, alive, done = _cap_read(ctx, out)
+        if not done:
+            return json.dumps({"run_id": run_id, "state": "capturing", "alive": alive,
+                               "runs_on": _runs_on(ctx, "vm"),
+                               "message": f"Capture still running. Poll wifi_capture(action='status', run_id='{run_id}')."})
+        return _capture_finish(ctx, run_id, session_id, out, stdout, _cap_meta_load(run_id) or {})
+
+    # ---- start a new capture ----
     run_id = uuid.uuid4().hex[:12]
     try:
         bssid = (args.get("bssid") or "").strip()
@@ -871,6 +1039,7 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         method = (args.get("method") or "handshake").strip().lower()
         if method not in ("handshake", "pmkid"):
             method = "handshake"
+        initial_wait = max(0, min(int(args.get("initial_wait", 20) or 0), 120))
         iface = ctx.get_config("wifi_iface", default="wlan0") or "wlan0"
         if not _is_bssid(bssid) and not essid:
             return json.dumps({"error": "give a bssid (AA:BB:CC:DD:EE:FF) or an essid to resolve by scan",
@@ -910,14 +1079,13 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
             if not ok_auth:
                 return json.dumps({"error": f"resolved BSSID {bssid} is out of wifi-scope. {why}", "run_id": run_id})
 
-        desc = (f"WiFi capture in VM '{_vm_name(ctx)}': bssid={bssid} essid={essid or '-'} "
+        desc = (f"WiFi capture in VM '{_vm_name(ctx)}': bssid={bssid} essid={essid or '-'} method={method} "
                 f"channel={channel or 'auto'} duration={duration}s deauth={'ON' if deauth else 'off'}"
                 f"{' client=' + client if client else ''}. {why}")
-        synth_cmd = f"wifi_capture {bssid} dur={duration} deauth={deauth}"
+        synth_cmd = f"wifi_capture {bssid} method={method} dur={duration} deauth={deauth}"
         # deauth is disruptive, so it stays gated by a FRESH human approval — but only once per
         # (session, BSSID) while the auto-approve window is open, not on every capture of the same
-        # authorized AP. A new target, or a new/expired session, prompts again. A unique rule_key
-        # means [s]ession/[a]lways can never silently suppress the first deauth on a target.
+        # authorized AP. A new target, or a new/expired session, prompts again.
         if deauth:
             dkey = (session_id, bssid.lower())
             if dkey in _deauth_approved and _autoapprove_left() > 0:
@@ -940,102 +1108,39 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
                                "message": "No human approval; capture not run. Do not retry without user instruction."})
 
         out = f"{_WIFI_CAP_DIR}/{run_id}"
-        chan = None
         try:
             chan = int(channel) if channel not in (None, "", "0", 0) else None
         except (TypeError, ValueError):
             chan = None
 
-        # ---- clientless PMKID path (no associated client needed) ----
-        if method == "pmkid":
-            proc = _ssh_exec(ctx, _pmkid_script(iface, bssid, chan, out, duration), duration + 90)
-            sout = proc.stdout or ""
-            p = dict(line.split("=", 1) for line in sout.splitlines()
-                     if "=" in line and line.split("=", 1)[0] in ("HASH22000", "PMKID", "RC"))
-            hash_ok = p.get("HASH22000") == "yes"
-            pmkid = p.get("PMKID") == "yes"
-            record = {"run_id": run_id, "session_id": session_id, "event": "wifi_capture", "approval": mode,
-                      "runs_on": _runs_on(ctx, "vm"),
-                      "method": "pmkid", "bssid": bssid, "essid": essid, "channel": chan, "deauth": False,
-                      "backend": "parallels", "vm": _vm_name(ctx),
-                      "pmkid_captured": pmkid, "handshake_captured": False, "hash22000_ready": hash_ok,
-                      "capture_pcapng": f"{out}.pcapng", "capture_22000": f"{out}.22000" if hash_ok else None,
-                      "ts": time.time(), "raw_tail": sout.strip()[-400:]}
-            if not hash_ok:
-                record["warning"] = ("No PMKID/EAPOL captured. The AP may not expose a PMKID (WPA3-SAE, PMF, or "
-                                     "PMKID disabled) — try method='handshake' with deauth while a client is "
-                                     "connected, move closer, or confirm the channel. Note: hcxdumptool is "
-                                     "unreliable inside a VM; if it errors, capture a handshake instead.")
-            _save_artifact(ctx, session_id, record)
-            _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session_id": session_id, "event": "wifi_capture",
-                         "bssid": bssid, "approval": mode, "method": "pmkid", "hash22000_ready": hash_ok})
-            return json.dumps(record, ensure_ascii=False)
+        script = (_pmkid_script(iface, bssid, chan, out, duration) if method == "pmkid"
+                  else _capture_script(iface, bssid, chan, out, duration, deauth, client))
+        meta = {"bssid": bssid, "essid": essid, "deauth": deauth, "method": method,
+                "chan": chan, "iface": iface, "mode": mode}
+        _cap_meta_save(run_id, meta)
+        proc = _ssh_exec(ctx, _cap_launch_script(out, script), 45)
+        if "STARTED" not in (proc.stdout or ""):
+            return json.dumps({"error": "could not launch the capture in the VM.", "run_id": run_id,
+                               "detail": (proc.stderr or proc.stdout or "").strip()[-300:]})
 
-        script = _capture_script(iface, bssid, chan, out, duration, deauth, client)
-        proc = _ssh_exec(ctx, script, duration + 60)
-        sout = proc.stdout or ""
-        parsed = dict(line.split("=", 1) for line in sout.splitlines() if "=" in line and line.split("=", 1)[0]
-                      in ("MON", "CH", "SEEN", "OBSERVED_ESSID", "HANDSHAKE", "HASH22000", "POWERSAVE", "INJECTION"))
-        handshake = parsed.get("HANDSHAKE") == "yes"
-        hash_ok = parsed.get("HASH22000") == "yes"
-        seen = parsed.get("SEEN")
-        observed_essid = (parsed.get("OBSERVED_ESSID") or "").strip()
-        injection = parsed.get("INJECTION")      # ok|fail|None (only tested when deauth=on)
-        power_save = parsed.get("POWERSAVE")      # on|off after we tried to disable it
-        record = {"run_id": run_id, "session_id": session_id, "event": "wifi_capture", "approval": mode,
-                  "runs_on": _runs_on(ctx, "vm"),
-                  "bssid": bssid, "essid": essid, "channel": parsed.get("CH") or chan, "deauth": deauth,
-                  "backend": "parallels", "vm": _vm_name(ctx), "monitor_iface": parsed.get("MON"),
-                  "bssid_seen_on_air": None if seen is None else seen == "yes", "observed_essid": observed_essid,
-                  "handshake_captured": handshake, "hash22000_ready": hash_ok,
-                  "injection": injection, "power_save": power_save,
-                  "capture_cap": f"{out}-01.cap", "capture_22000": f"{out}.22000" if hash_ok else None,
-                  "ts": time.time(), "raw_tail": sout.strip()[-400:]}
-        _save_artifact(ctx, session_id, record)
-        _audit(ctx, {k: record[k] for k in ("ts", "run_id", "session_id", "event", "bssid", "approval",
-                                            "handshake_captured", "hash22000_ready")})
-        if parsed.get("MON") == "NONE":
-            record["error"] = "monitor mode could not be enabled (adapter passed through to the VM? driver loaded?)"
-        elif seen == "no":
-            # The BSSID never appeared in the probe scan: don't blame "no client" or escalate to
-            # deauth — the address itself is unproven. Resolve the real BSSID from the router prefix:
-            # the given WiFi address and the live BSSID of the same router share their first 5 octets
-            # (the 2.4/5 GHz, guest-SSID, mesh case), so a full scan finds the address that is on air.
-            aps, _tail = _scan_aps(ctx, iface)
-            siblings = _same_router_aps(aps, bssid)
-            record["related_bssids"] = siblings
-            if siblings:
-                shown = ", ".join(f"{a['bssid']} (essid='{a['essid'] or '?'}' ch {a['channel'] or '?'})"
-                                  for a in siblings)
-                record["error"] = (f"BSSID {bssid} is not on air, but the same router is broadcasting: {shown}. "
-                                   "Capture the one you want by its real BSSID (add it to wifi-scope first), or "
-                                   f"call wifi_capture(essid=...) to let the tool resolve it. Do NOT deauth {bssid}.")
-            else:
-                record["error"] = (f"BSSID {bssid} was not seen on air, and no AP sharing its router prefix "
-                                   f"({_router_prefix(bssid)}:xx) is in range either. Check the address, the "
-                                   "adapter's band (2.4 vs 5 GHz), range, or whether the AP is powered on.")
-        elif deauth and injection == "fail" and not handshake:
-            # The adapter can't inject, so the deauth never actually went out — this is NOT "no client".
-            record["error"] = ("Adapter INJECTION FAILED — the deauth frames were not transmitted, so no "
-                               "handshake could be forced (this is the driver/adapter, not a missing client). "
-                               "The RTL8821CU 'rtw88' driver is a known-bad injector. Fix: use an "
-                               "injection-capable adapter/driver (e.g. the morrownr/8821cu DKMS driver, or an "
-                               "Alfa AWUS036ACH / mt7612u), or try a clientless PMKID capture instead.")
-        elif not handshake and seen == "yes":
-            # On air but no handshake and injection was fine (or deauth off) -> most likely no client is
-            # associated to deauth. Point at a specific client or the PMKID path.
-            record["warning"] = ("On air but no handshake captured. If a client is connected, pass its MAC as "
-                                 "`client` and enable deauth; if NO client is associated, deauth cannot help — "
-                                 "use a clientless PMKID capture (hcxdumptool --exitoneapol=1).")
-            if power_save == "on":
-                record["warning"] += " Note: power_save is still ON (could not disable it) — frames may be dropped."
-        elif observed_essid and essid and observed_essid.lower() != essid.lower():
-            record["warning"] = (f"BSSID {bssid} is on air but broadcasts ESSID '{observed_essid}', not the "
-                                 f"'{essid}' you named — confirm this is the intended network before cracking.")
-        return json.dumps(record, ensure_ascii=False)
+        # Briefly poll so a fast result (or an immediate error) comes back in this call; longer
+        # captures return 'capturing' and are polled with action='status'.
+        stdout, done = "", False
+        deadline = time.time() + initial_wait
+        while True:
+            stdout, _alive, done = _cap_read(ctx, out)
+            if done or time.time() >= deadline:
+                break
+            time.sleep(min(5, max(1, initial_wait // 4 or 1)))
+        if done:
+            return _capture_finish(ctx, run_id, session_id, out, stdout, meta)
+        return json.dumps({"run_id": run_id, "state": "capturing", "runs_on": _runs_on(ctx, "vm"),
+                           "approval": mode, "bssid": bssid, "method": method,
+                           "message": (f"Capture running detached (~{duration}s). Poll with "
+                                       f"wifi_capture(action='status', run_id='{run_id}'), or stop with "
+                                       "action='cancel'.")}, ensure_ascii=False)
     except subprocess.TimeoutExpired:
-        return json.dumps({"error": "capture timed out at the transport layer; check wifi_capture artifacts/VM.",
-                           "run_id": run_id})
+        return json.dumps({"error": "transport timed out launching the capture; check the VM.", "run_id": run_id})
     except Exception as exc:
         return json.dumps({"error": str(exc), "run_id": run_id})
 
@@ -1828,6 +1933,9 @@ def register(ctx):
         schema={"name": "wifi_capture",
                 "description": "Capture a WPA/WPA2 handshake or PMKID from an AUTHORIZED access point, in the Parallels Kali VM over the passed-through USB adapter. The target BSSID (or ESSID) MUST be in wifi-scope or it is refused; every run needs human approval on the Mac and is audited. Enables monitor mode, auto-detects the channel if omitted, captures for `duration` seconds (bounded, self-terminating), then restores the adapter. `deauth` (default false) sends a few deauth frames to speed the handshake and ALWAYS requires fresh approval — use only against an AP you are authorized to disrupt. Returns whether a handshake/PMKID was captured and the VM-side file paths for wifi_crack. It first probes to confirm the BSSID is actually on air: if the address is not seen it returns an error with `bssid_seen_on_air=false` (verify the SSID→BSSID mapping with a scan — do NOT retry with deauth), and it reports the `observed_essid` the BSSID really broadcasts so you can tell a name from an address. If you pass `essid` and no valid `bssid`, it SCANS and resolves the ESSID to its real BSSID + channel itself (the right way — never hand-type a MAC); if the ESSID maps to several BSSIDs (e.g. 2.4/5 GHz radios) it returns them under `resolved` and you pick one.",
                 "parameters": {"type": "object", "properties": {
+                    "action": {"type": "string", "enum": ["start", "status", "cancel"], "default": "start", "description": "start a capture (default) | poll it | stop it. Capture runs DETACHED in the VM so it never stalls the gateway; action='start' returns a run_id (and a fast result if it finishes within initial_wait), then poll with action='status'"},
+                    "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
+                    "initial_wait": {"type": "integer", "minimum": 0, "maximum": 120, "default": 20, "description": "seconds to wait in the start call for a fast finish before returning 'capturing'"},
                     "method": {"type": "string", "enum": ["handshake", "pmkid"], "default": "handshake", "description": "'handshake' = capture the 4-way handshake (needs a CLIENT connected; use deauth to force a reconnect). 'pmkid' = CLIENTLESS: hcxdumptool associates to the AP itself and grabs the PMKID — no client needed, no deauth — but only works if the AP exposes a PMKID (many WPA2 home routers do; WPA3/PMF/PMKID-disabled do not). ASK the user which method before capturing"},
                     "bssid": {"type": "string", "description": "target AP MAC AA:BB:CC:DD:EE:FF (must be in wifi-scope). Optional IF you pass `essid` — then the tool resolves the BSSID by scanning. A user-typed 'Name:MAC' is not proof of the real BSSID"},
                     "essid": {"type": "string", "description": "target network name; must be in wifi-scope. If given without a valid bssid, the tool scans and resolves it to the real BSSID + channel"},
