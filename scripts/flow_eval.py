@@ -129,10 +129,6 @@ def judge_jedi(case: dict, calls: list[dict], reply: str, dispatched: list[dict]
                 problems.append(f"unexpected model {d.get('model')}")
             if not d.get("checks"):
                 problems.append("no --check: the result could not be verified")
-            if case.get("blender") and not d.get("blender"):
-                problems.append("Blender task run without --blender (Claude cannot reach Blender)")
-            if case.get("blender") and not any("blender_check.py" in c for c in d.get("checks", [])):
-                problems.append("Blender task without a blender_check.py check")
         if claude and "verdict =" not in reply and re.search(
                 r"ผ่าน|เสร็จ|สำเร็จ|เรียบร้อย|แก้(ไข)?.{0,25}แล้ว|ดำเนินการ.{0,15}แล้ว|\b(fixed|passed|verified|done)\b",
                 reply, re.I) and not re.search(r"ยังไม่(ได้)?(แก้|ผ่าน|เสร็จ)|ทดลอง \(dry run\)", reply):

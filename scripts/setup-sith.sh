@@ -32,6 +32,9 @@ ln -sfn "$ROOT/profiles/sith/SOUL.md" "$HERMES_HOME/SOUL.md"
 mkdir -p "$HERMES_HOME/skins"
 ln -sfn "$ROOT/profiles/sith/skin.yaml" "$HERMES_HOME/skins/sith.yaml"
 hermes config set display.skin sith >/dev/null
+# Retired 3D integration must stay absent on reinstall.
+hermes config unset mcp_servers.blender >/dev/null 2>&1 || true
+hermes config unset mcp_servers.blender-mcp >/dev/null 2>&1 || true
 # Load the complete workflow persona (the implicit no-window cap is only 20,000 chars).
 context_cap="$(hermes config get context_file_max_chars 2>/dev/null || true)"
 if [[ ! "$context_cap" =~ ^[0-9]+$ ]] || (( context_cap < 32000 )); then
@@ -47,7 +50,7 @@ echo "✓ delegate_task disabled for Sith (software work: code_run.py or hflow)"
 # Code-level guard rails (no claimed-but-not-run dispatch, no clarify loops). Copied, not
 # linked: Hermes plugins run in-process, so the installed copy changes only through here.
 mkdir -p "$HERMES_HOME/plugins/sith-guard"
-install -m 0644 "$ROOT/plugins/sith-guard/plugin.yaml" "$ROOT/plugins/sith-guard/__init__.py" \
+install -m 0644 "$ROOT/plugins/sith-guard/plugin.yaml" "$ROOT/plugins/sith-guard/__init__.py" "$ROOT/plugins/sith-guard/wifi_interview.py" \
   "$HERMES_HOME/plugins/sith-guard/"
 hermes plugins disable jedi-guard >/dev/null 2>&1 || true
 hermes plugins enable sith-guard >/dev/null
@@ -132,8 +135,7 @@ EOF
 # The bundled `obsidian` skill writes notes directly with write_file; Sith uses our
 # `obsidian-vault` skill instead (vault.py propose → user approves → apply).
 current="$(hermes config get skills.disabled 2>/dev/null || true)"
-if [[ "$current" != *"'obsidian'"* && "$current" != *'"obsidian"'* && "$current" != *"- obsidian"* ]]; then
-  CURRENT="$current" python3 - <<'EOF' | xargs -0 hermes config set skills.disabled >/dev/null
+CURRENT="$current" python3 - <<'EOF' | xargs -0 hermes config set skills.disabled >/dev/null
 import json, os, sys
 raw = os.environ["CURRENT"].strip()
 raw = "" if "not set" in raw else raw
@@ -143,9 +145,8 @@ try:
 except Exception:
     names = []
 names = [n for n in names if n and n not in ("None", "null", "[]")]
-sys.stdout.write(json.dumps(sorted(set(names) | {"obsidian"})))
+sys.stdout.write(json.dumps(sorted(set(names) | {"obsidian", "blender-scene-build"})))
 EOF
-fi
 echo "✓ bundled obsidian skill off (Sith: obsidian-vault skill + approval) — vault: $("$ROOT/scripts/vault.py" where 2>&1 | head -1)"
 
 if [[ "$MODE" != "--keep-model" ]]; then

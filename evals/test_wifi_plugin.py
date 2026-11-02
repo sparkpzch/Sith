@@ -213,10 +213,11 @@ class CrackPlan(unittest.TestCase):
 
 
 class CrackBackend(unittest.TestCase):
-    def test_backend_defaults_to_vm_and_validates(self):
-        self.assertEqual(ap._crack_backend({}), "vm")
+    def test_backend_defaults_to_mac_and_validates(self):
+        self.assertEqual(ap._crack_backend({}), "mac")
         self.assertEqual(ap._crack_backend({"backend": "mac"}), "mac")
-        self.assertEqual(ap._crack_backend({"backend": "bogus"}), "vm")
+        with self.assertRaises(ValueError):
+            ap._crack_backend({"backend": "bogus"})
 
     def test_jobdir_is_per_backend(self):
         self.assertTrue(ap._crack_jobdir("deadbeef", "mac").endswith("/.aunda/crack/crack-deadbeef"))
@@ -294,15 +295,15 @@ class AdviseHints(unittest.TestCase):
 
     def test_phone_and_brand_and_words_and_empty(self):
         self.assertEqual(ap._advise_from_hints({"is_phone_th": True})["mask"], "0" + "?d" * 9)
-        self.assertEqual(ap._advise_from_hints({"brand": "TP-Link"})["phase_order"][0], "vendor")
+        self.assertNotIn("vendor", ap._advise_from_hints({"brand": "TP-Link"})["phase_order"])
         w = ap._advise_from_hints({"words": ["Somchai", "ACME"]})
         self.assertEqual(w["attack"], "auto")
         self.assertIn("somchai", w["words"])            # lowercased variant added
         self.assertEqual(ap._advise_from_hints({})["attack"], "auto")
 
-    def test_length_floored_to_wpa2_min(self):
-        r = ap._advise_from_hints({"length": 4, "charset": ["digit"]})
-        self.assertEqual(r["mask"], "?d" * 8)           # 4 -> floored to 8
+    def test_invalid_length_is_rejected_instead_of_changed(self):
+        with self.assertRaises(ValueError):
+            ap._advise_from_hints({"length": 4, "charset": ["digit"]})
 
     def test_mask_charset_threads_into_spec(self):
         plan = ap._crack_plan("mask", "~/wl", "r", "Jpn?1?1?1", [8], None, "", None, "?l?d")

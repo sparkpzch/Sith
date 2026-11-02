@@ -55,7 +55,12 @@ import importlib.util
 import json
 import os
 import re
+import time
 from pathlib import Path
+
+_wifi_spec = importlib.util.spec_from_file_location("sith_wifi_interview", Path(__file__).with_name("wifi_interview.py"))
+wifi_form = importlib.util.module_from_spec(_wifi_spec)
+_wifi_spec.loader.exec_module(wifi_form)
 
 HFLOW = "~/Downloads/_Work/Sith/scripts/hflow.py"
 CODE_RUN = "~/Downloads/_Work/Sith/scripts/code_run.py"
@@ -103,11 +108,7 @@ MODEL_ID = re.compile(r'model_id\\*"\s*:\s*\\*"([\w.:-]+)')      # exact id, whe
 MODEL_ALIAS = re.compile(r'"model\\*"\s*:\s*\\*"([\w.:-]+)')    # else the --model alias
 VERDICT = re.compile(r'verdict\\*"\s*:\s*\\*"(\w+)')
 UNTESTED = re.compile(r'claude_untested\\*"\s*:\s*true')
-BLENDER = re.compile(r"blender|เบลนเดอร์", re.I)
-BLENDER_HINT = (" This is live-Blender work: add `--blender`, copy the reference images into the folder, "
-                "and use checks from `~/Downloads/_Work/Sith/scripts/blender_check.py scene.blend --min-meshes N "
-                "--camera --light --has <item> --render render.png --min-px 1280` (never `import bpy` in "
-                "python3 — bpy only exists inside Blender).")
+
 # "เปิดดู session ที่มีหน่อย", "มี session ไหนบ้าง", "claude ทำถึงไหนแล้ว", "show my sessions"
 SESSIONS_ASK = re.compile(r"session|เซสชั่?น|claude.{0,20}(ถึงไหน|ทำอะไรอยู่|เสร็จยัง)", re.I)
 SESSIONS_VERB = re.compile(r"เปิด|ดู|ขอ|มี|ไหนบ้าง|ทั้งหมด|ถึงไหน|list|show|open|which", re.I)
@@ -606,6 +607,177 @@ def _st(sid: str) -> dict:
     return _state.setdefault(sid, {"choice": "", "clarify": 0, "dispatched": False, "pending": ""})
 
 
+_WIFI_MENU_QUESTION = re.compile(r"password|passphrase|รหัสผ่าน|ความยาว|ส่วนต้น|ส่วนท้าย|อักขระ|ขึ้นต้น|ลงท้าย|กี่หลัก|กี่ตัว", re.I)
+_WIFI_FIELDS = ("capture", "capture_is_local", "backend", "attack", "mask", "mask_charset", "phase_order",
+                "words", "wordlist", "rule", "essid", "digit_len", "max_runtime", "phase_runtime")
+
+
+def _wifi_params(args):
+    defaults = {"capture_is_local": False, "backend": "mac", "attack": "auto", "max_runtime": 1800,
+                "phase_runtime": 600}
+    out = {key: args.get(key, defaults.get(key)) for key in _WIFI_FIELDS}
+    for key in ("phase_order", "words"):
+        value = out[key]
+        if isinstance(value, str):
+            value = [w.strip() for w in value.split(",") if w.strip()]
+        out[key] = value or []
+    for key in ("capture", "mask", "mask_charset", "wordlist", "rule", "essid"):
+        out[key] = out[key] or ""
+    return out
+
+
+def _wifi_user_turn(st, msg, history):
+    """Only a subsequent human turn can approve an advisor result shown by the assistant."""
+    history = history or []
+    turn = (msg, sum(1 for m in history if isinstance(m, dict) and m.get("role") == "user"))
+    st["wifi_turn"] = turn
+    previous = next((str(m.get("content") or "") for m in reversed(history)
+                     if isinstance(m, dict) and m.get("role") == "assistant" and m.get("content")), "")
+    st["wifi_user_message"] = msg
+    if st.get("wifi_form"):
+        wifi_form.seed(st["wifi_form"], msg)
+        st["wifi_interview"] = wifi_form.complete(st["wifi_form"])
+    if re.fullmatch(r"(?:ถามต่อ|ต่อ|ดำเนินการต่อ|resume)(?:ครับ|ค่ะ)?", msg.strip(), re.I) and st.get("wifi_active"):
+        if st.get("wifi_form"):
+            st["wifi_form"]["paused"] = False
+        st["wifi_hold"] = False
+        st["wifi_resuming"] = True
+        st["wifi_ui_paused"] = False
+    if re.search(r"(?:hack|audit|test|ทดสอบ|แฮก|เจาะ).*?(?:wi[ -]?fi|ไวไฟ)", msg, re.I):
+        st["wifi_active"] = True
+    pending = st.get("wifi_plan")
+    if not pending or pending["turn"] == turn:
+        return
+    # An unrelated message or changed instructions revoke approval; a plan is valid for 15 minutes.
+    st["wifi_approved"] = False
+    answer = re.sub(r"\s+", "", OOB.sub("", msg)).lower()
+    answer = answer.replace(pending["id"], "").strip(" .!,:ฯ")
+    confirmed = re.fullmatch(r"(?:เริ่ม|เริ่มเลย|เริ่มได้|เริ่มได้เลย|เริ่มตามแผน|เริ่มตามแผนนี้|ได้เลย|ตกลง|อนุมัติ|ยืนยัน|ทำเลย|ok|okay|yes|start|goahead)(?:ครับ|ค่ะ|คะ)?", answer)
+    if confirmed and pending["id"] in previous and time.time() - pending["created"] <= 900:
+        st["wifi_approved"] = True
+        st["wifi_hold"] = False
+
+
+def _wifi_data(result):
+    if isinstance(result, dict):
+        data = result
+    else:
+        try:
+            data = json.loads(str(result))
+        except (ValueError, TypeError):
+            return {}
+    if isinstance(data, dict) and "output" in data:
+        return _wifi_data(data["output"])
+    return data if isinstance(data, dict) else {}
+
+
+def _wifi_begin(st):
+    st["wifi_active"] = True
+    form = st.setdefault("wifi_form", wifi_form.new())
+    wifi_form.seed(form, st.get("wifi_user_message", ""))
+    return form
+
+
+def _wifi_next(st):
+    form = st.get("wifi_form")
+    if st.get("wifi_hold"):
+        return "The user kept the plan for later or cancelled its menu. Stop and wait; do not reopen advice/confirmation automatically."
+    if form and form.get("paused"):
+        return "Wi-Fi questionnaire cancelled/timed out or undelivered. Stop; retain supplied answers, and wait for the user to resume."
+    if form and not wifi_form.complete(form):
+        return ("Continue with clarify NOW; pass these remaining independent questions as ONE form. Hermes "
+                "advances its active question with keyboard/buttons; do not stop after the first answer or "
+                "ask the user to type ส่งต่อ. Preserve remembered answers. " + form.get("error", "")
+                + " questions=" + json.dumps(wifi_form.questions(form), ensure_ascii=False))
+    if st.get("wifi_approved"):
+        return "The human confirmed the Wi-Fi plan in the menu. Call wifi_crack start with its exact start_args; do not ask them to confirm again in chat."
+    if st.get("wifi_plan"):
+        return "Show the plan and call clarify with a plan confirmation question containing its plan_id. The guard supplies the exact review menu; do not stop at plain prose."
+    if form and wifi_form.complete(form):
+        known = wifi_form.advice(form)
+        return ("Wi-Fi questionnaire complete. Continue the authorized workflow now: if capture is not yet verified, "
+                "collect/verify it within scope first; otherwise call wifi_crack advise with the actual capture. "
+                "Use these human-supplied hints/budget, never invent missing hints: " + json.dumps(known, ensure_ascii=False))
+    return ""
+
+
+def _wifi_plan_question(plan):
+    args = plan["args"]
+    budget = args.get("max_runtime", 1800)
+    budget_label = "ไม่จำกัดเวลา" if budget == 0 else f"{budget} วินาที"
+    return {"question": (f"ยืนยันแผน Wi-Fi {plan['id']} สำหรับ {args.get('essid') or args.get('capture')}? "
+                         f"backend: {args.get('backend', 'mac')}; วิธี: {args.get('attack', 'auto')}; "
+                         f"งบรวม: {budget_label}; ETA: {plan.get('eta', 'ไม่ทราบ')}. "
+                         "ทดสอบเฉพาะชุดที่เลือก ไม่รับประกันว่าจะพบรหัส " + str(plan.get("note") or "")),
+            "choices": ["เก็บแผนไว้ก่อน", "เริ่มตามแผนนี้", "ยกเลิก"]}
+
+
+def _wifi_before(st, tool_name, args):
+    if st.get("wifi_form") and tool_name in ("terminal", "aunda_vm_run") and re.search(r"\bhashcat\b", str(args.get("command", ""))):
+        return {"action": "block", "message": "[sith-guard] Wi-Fi cracking uses wifi_crack and its confirmed plan; do not bypass the questionnaire/backend/budget with shell hashcat."}
+    if tool_name == "clarify" and st.get("wifi_active"):
+        if st.get("wifi_menu") or st.get("wifi_ui_waiting"):
+            return {"action": "block", "message": "[sith-guard] A Wi-Fi form is already waiting for the human. Do not open duplicate or parallel prompts."}
+        if st.get("wifi_ui_paused"):
+            return {"action": "block", "message": "[sith-guard] The Wi-Fi selection was cancelled/timed out. Wait for the human to resume; do not reopen it."}
+        questions = args.get("questions") or []
+        text = " ".join(str(q.get("question", "")) for q in questions if isinstance(q, dict))
+        plan = st.get("wifi_plan")
+        if plan and (plan["id"] in text or "เริ่มตามแผน" in text):
+            question = _wifi_plan_question(plan)
+            st["wifi_menu"] = {"kind": "plan", "id": plan["id"], "question": question["question"]}
+            st["wifi_approved"] = False
+            return {"action": "modify", "args": {"questions": [question]}}
+        if _WIFI_MENU_QUESTION.search(text) or (st.get("wifi_form_started") and not st.get("wifi_plan") and not wifi_form.complete(st.get("wifi_form", wifi_form.new()))):
+            form = _wifi_begin(st)
+            if form.get("paused"):
+                return {"action": "block", "message": "[sith-guard] " + _wifi_next(st)}
+            batch = wifi_form.prepare(form)
+            if not batch:
+                return {"action": "block", "message": "[sith-guard] " + _wifi_next(st)}
+            st["wifi_form_started"] = True
+            st["wifi_menu"] = {"kind": "interview"}
+            return {"action": "modify", "args": {"questions": batch}}
+        # A real human answer unlocks the next DIFFERENT Wi-Fi menu in the same agent turn.
+        # Repeated menus and parallel prompts stay blocked; other workflows retain their old limit.
+        signature = json.dumps(questions, ensure_ascii=False, sort_keys=True)
+        if signature in st.get("wifi_ui_done", []) or st.get("wifi_ui_waiting"):
+            return {"action": "block", "message": "[sith-guard] This Wi-Fi menu was already answered or is still waiting. Use the answer and continue; do not repeat it."}
+        if len(st.get("wifi_ui_done", [])) >= 20:
+            return {"action": "block", "message": "[sith-guard] Wi-Fi interaction limit reached; summarize the blocker rather than looping menus."}
+        st["wifi_ui_waiting"] = signature
+        return {"action": "modify", "args": args}
+    if st.get("wifi_ui_paused") and tool_name.startswith("wifi_") and args.get("action", "start") not in ("status", "cancel", "remove", "clear"):
+        return {"action": "block", "message": "[sith-guard] Wi-Fi input was cancelled or not delivered. Wait for the operator to resume."}
+    if tool_name != "wifi_crack":
+        return None
+    action = args.get("action", "start")
+    why = ""
+    if action == "advise":
+        form = _wifi_begin(st)
+        st["wifi_form_started"] = True
+        if st.get("wifi_hold"):
+            why = _wifi_next(st)
+        elif not wifi_form.complete(form):
+            why = _wifi_next(st)
+        else:
+            # The answers are from clarify/user text, not the model's reconstruction of a menu.
+            known = wifi_form.advice(form)
+            st["wifi_interview"] = True
+            return {"action": "modify", "args": {**args, **known,
+                    "phase_runtime": min(int(args.get("phase_runtime", 600)), known["max_runtime"]) if known["max_runtime"] else int(args.get("phase_runtime", 600))}}
+    elif action == "start":
+        plan = st.get("wifi_plan")
+        if not plan or not st.get("wifi_approved") or time.time() - plan["created"] > 900:
+            why = ("No confirmed Wi-Fi plan. Complete the clarify questionnaire, call wifi_crack advise, "
+                   "then obtain a real human answer through its plan menu (or the user's next chat confirmation).")
+        elif _wifi_params(args) != _wifi_params(plan["args"]):
+            why = "Wi-Fi parameters differ from the confirmed plan. Show a revised advise plan and wait for fresh confirmation."
+    if why:
+        return {"action": "block", "message": "[sith-guard] " + why}
+    return None
+
+
 _base_label: str | None = None
 
 
@@ -650,6 +822,7 @@ def install_problem() -> str:
 def on_pre_llm_call(**kw):
     sid, msg = _sid(kw), (kw.get("user_message") or "")
     st = _st(sid)
+    _wifi_user_turn(st, msg, kw.get("conversation_history"))
     # desktop control is guarded even when the workflow scripts are missing
     st.update(cu_ok=False, cu_tried=False, cu_acted=False, cu_unverified=False, cu_blocked=[])
     cu_pend, st["cu_pending"] = st.get("cu_pending", ""), ""
@@ -684,6 +857,10 @@ def on_pre_llm_call(**kw):
               untested=False, vault_ok=[], vault_proposed=[], vault_out=[], vault_applied=[],
               vault_ctx=bool(VAULT_ASK.search(msg)), vault_write=bool(VAULT_WRITE.search(msg)),
               undo_ok=bool(UNDO_ASK.search(msg)))
+    if st.pop("wifi_resuming", False):
+        return {"context": "[sith-guard] " + _wifi_next(st)}
+    if st.get("wifi_form_started") and st.get("wifi_form") and not st["wifi_form"].get("paused") and not wifi_form.complete(st["wifi_form"]) and re.search(r"wi[ -]?fi|ไวไฟ|^(?:ต่อ|ถามต่อ|resume)", msg, re.I):
+        return {"context": "[sith-guard] " + _wifi_next(st)}
     if BG_DONE.search(msg) and RUN_PY.search(msg) and re.search(r'"verdict":\s*"(FAIL|REVIEW_CHANGES)"', msg) \
             and not claude_running():
         return {"context": (
@@ -831,13 +1008,15 @@ def on_pre_llm_call(**kw):
             "`~/Downloads/_Work/Sith/runs/<YYYYmmdd-HHMMSS>-<slug>/` first. The harness snapshots the folder (undo), "
             "runs the project's tests, a second model reviews the diff, and it continues this folder's last "
             "session by itself. If it says PROVIDER_DOWN, tell the user and offer its alternatives_now — do not "
-            "pick a paid one yourself. Reply only after it returned its JSON verdict."
-            + (BLENDER_HINT if BLENDER.search(msg) and choice == "claude" else ""))}
+            "pick a paid one yourself. Reply only after it returned its JSON verdict.")}
     return None
 
 
 def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
     st, args = _st(_sid(kw)), args or {}
+    wifi_block = _wifi_before(st, tool_name, args)
+    if wifi_block:
+        return wifi_block
     if tool_name == "computer_use":
         st["cu_tried"] = True
         why = cu_check(st, _sid(kw), args)
@@ -927,6 +1106,74 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
 
 
 def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str = "", **kw):
+    st = _st(_sid(kw))
+    if tool_name == "wifi_scan" and not _wifi_data(result).get("error"):
+        st["wifi_active"] = True
+        st["wifi_ui_done"] = []
+        return
+    if tool_name == "clarify" and st.get("wifi_ui_waiting"):
+        data = _wifi_data(result)
+        signature = st.pop("wifi_ui_waiting")
+        answered = any(isinstance(r, dict) and r.get("status") == "answered" for r in data.get("responses", []))
+        if data.get("outcome") == "submitted" and answered:
+            st.setdefault("wifi_ui_done", []).append(signature)
+        else:
+            st["wifi_ui_paused"] = True
+        return
+    if tool_name == "wifi_scope":
+        data, call = _wifi_data(result), args or {}
+        if not data.get("error") and not data.get("denied") and data.get("status") == "add":
+            target = str(call.get("target") or "").lower()
+            if target != st.get("wifi_target"):
+                for key in ("wifi_form", "wifi_plan", "wifi_menu", "wifi_interview", "wifi_form_started", "wifi_hold"):
+                    st.pop(key, None)
+                st["wifi_approved"] = False
+            st["wifi_target"] = target
+            _wifi_begin(st)
+        elif data.get("status") in ("cleared", "remove"):
+            for key in ("wifi_form", "wifi_plan", "wifi_menu", "wifi_interview", "wifi_form_started", "wifi_hold"):
+                st.pop(key, None)
+            st["wifi_approved"] = False
+        return
+    if tool_name == "clarify" and st.get("wifi_menu"):
+        menu = st.pop("wifi_menu")
+        data = _wifi_data(result)
+        if menu["kind"] == "interview":
+            wifi_form.receive(_wifi_begin(st), data)
+            st["wifi_interview"] = wifi_form.complete(st["wifi_form"])
+        else:
+            plan = st.get("wifi_plan")
+            responses = data.get("responses") or []
+            confirmed = any(isinstance(r, dict) and r.get("question") == menu["question"]
+                            and r.get("status") == "answered" and r.get("user_response") == "เริ่มตามแผนนี้"
+                            for r in responses)
+            st["wifi_approved"] = bool(plan and plan["id"] == menu["id"] and confirmed
+                                        and data.get("outcome") == "submitted"
+                                        and time.time() - plan["created"] <= 900)
+            if not st["wifi_approved"]:
+                st["wifi_hold"] = True
+                kept = any(isinstance(r, dict) and r.get("status") == "answered" and r.get("user_response") == "เก็บแผนไว้ก่อน" for r in responses)
+                if not kept:
+                    st.pop("wifi_plan", None)
+        return
+    if tool_name == "wifi_crack":
+        st, call = _st(_sid(kw)), args or {}
+        try:
+            data = _wifi_data(result)
+        except (ValueError, TypeError):
+            data = {}
+        if call.get("action") == "advise":
+            st.pop("wifi_plan", None)
+            st["wifi_approved"] = False
+            if isinstance(data, dict) and data.get("plan_id") and data.get("start_args") and not data.get("error"):
+                st["wifi_plan"] = {"id": data["plan_id"], "args": data["start_args"],
+                                   "turn": st.get("wifi_turn"), "created": time.time(),
+                                   "eta": data.get("eta", "ไม่ทราบ"), "note": data.get("note", "")}
+        elif call.get("action", "start") == "start":
+            st.pop("wifi_plan", None)
+            st["wifi_approved"] = False
+            st["wifi_active"] = False
+        return
     cmd = str((args or {}).get("command", ""))
     if tool_name == "computer_use":
         st, args = _st(_sid(kw)), args or {}
@@ -982,6 +1229,24 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
                 or MODEL_ALIAS.search(str(result))
             if m and st["verdict"] not in ("NOT_LOGGED_IN", "DRY_RUN", "NO_VERDICT", "PROVIDER_DOWN"):
                 _set_label(st.get("model", ""), m.group(1))
+
+
+def on_transform_tool_result(tool_name: str = "", args: dict | None = None, result="", **kw):
+    st = _st(_sid(kw))
+    if tool_name not in ("clarify", "wifi_crack") or not st.get("wifi_active"):
+        return None
+    if tool_name == "wifi_crack" and (args or {}).get("action", "start") != "advise":
+        return None
+    next_step = ("The Wi-Fi selection was cancelled/skipped/timed out. Stop and wait for the human to resume."
+                 if st.get("wifi_ui_paused") else _wifi_next(st))
+    if not next_step and tool_name == "clarify":
+        next_step = "The human answered the Wi-Fi menu. Use the selected answer and continue the next authorized workflow step now; do not ask them to type ส่งต่อ or repeat the menu."
+    if not next_step:
+        return None
+    data = _wifi_data(result)
+    if not data:
+        return None
+    return json.dumps({**data, "sith_workflow_next": next_step}, ensure_ascii=False)
 
 
 def on_transform_llm_output(response_text: str = "", **kw):
@@ -1055,4 +1320,5 @@ def register(ctx):
     ctx.register_hook("pre_llm_call", on_pre_llm_call)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
     ctx.register_hook("post_tool_call", on_post_tool_call)
+    ctx.register_hook("transform_tool_result", on_transform_tool_result)
     ctx.register_hook("transform_llm_output", on_transform_llm_output)

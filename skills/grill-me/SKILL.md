@@ -61,7 +61,6 @@ after 12 questions (then ask whether to continue). Reply with:
 
 Then one line offering the next step that fits (do not start it yourself):
 - software / multi-step work → "ส่งเป็น brief ให้ทีมได้เลยครับ — เลือก (a) Local หรือ (b) Claude"
-- Blender work → the Blender (a)/(b) question from your instructions
 - a plan only → "เก็บสรุปนี้ไว้ในไฟล์ไหมครับ"
 
 When the user then picks a route, the summary table and acceptance criteria become the

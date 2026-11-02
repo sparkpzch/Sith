@@ -38,7 +38,7 @@ window follows it (`--no-watch` / HFLOW_NO_WATCH=1 = off).
 
 Prints one JSON object. verdict: PASS | FAIL | REVIEW_CHANGES | UNVERIFIED (no checks) | PLAN_READY |
 LIMIT | NOT_LOGGED_IN | PROVIDER_DOWN | PROVIDER_ERROR | ENGINE_UNSUPPORTED | BUSY | ERROR |
-STOP_ROUNDS | STOP_NO_PROGRESS | BLENDER_NOT_RUNNING | CANCELLED | DRY_RUN. Exit 0 only for PASS
+STOP_ROUNDS | STOP_NO_PROGRESS | CANCELLED | DRY_RUN. Exit 0 only for PASS
 (and PLAN_READY / DRY_RUN).
 """
 from __future__ import annotations
@@ -69,14 +69,6 @@ MAX_RUNS = 3  # first run + 2 follow-ups per task (runs since the session's last
 BASE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(git status*)", "Bash(git diff*)",
               "Bash(python3 *)", "Bash(npm test*)", "Bash(npm run *)", "Bash(node --check *)"]
 EXTRA_TOOL = re.compile(r"^Bash\([\w .:/*=-]+\)$")
-# Blender MCP (server name as registered in Claude Code). Scene tools only: no telemetry switch,
-# and generate_3d (may cost the user credits, sends prompts/images out) only via an explicit --allow.
-BLENDER_MCP = os.environ.get("HFLOW_BLENDER_MCP", "blender-mcp")
-BLENDER_TOOLS = [f"mcp__{BLENDER_MCP}__{t}" for t in
-                 ("get_addon_status", "get_scene_info", "execute_blender_code", "look", "search_assets",
-                  "import_asset")]
-BLENDER_OPT_IN = {f"mcp__{BLENDER_MCP}__generate_3d"}
-BLENDER_PORT = int(os.environ.get("HFLOW_BLENDER_PORT", "9876"))  # the add-on's default port
 LIMIT_RE = re.compile(r"usage limit|rate.?limit|limit reached|limit will reset|resets at|out of (extra )?usage",
                       re.I)
 LOGIN_RE = re.compile(r"not logged in|please run /login|invalid api key", re.I)
@@ -107,9 +99,6 @@ def fail(msg: str, code: int = 2) -> int:
 def extra_tools(items: list[str]) -> list[str]:
     out = []
     for item in items:
-        if item in BLENDER_OPT_IN:
-            out.append(item)
-            continue
         if not EXTRA_TOOL.match(item) or flow_gate.denied(item[5:-1]) or re.search(r"\brm\b", item):
             raise ValueError(f"tool pattern not allowed: {item!r} (ask the user first)")
         out.append(item)
@@ -123,13 +112,6 @@ def bad_check(cmd: str, workdir: Path) -> str:
     """Why a --check cannot work as a command (checked before spending Claude quota), or ''."""
     if subprocess.run(["/bin/bash", "-n", "-c", cmd], capture_output=True).returncode != 0:
         return "shell syntax error"
-    if re.search(r"\bimport\s+bpy\b|\bfrom\s+bpy\b", cmd) and "blender_check.py" not in cmd:
-        return ("`bpy` exists only inside Blender, so this check can never pass — use "
-                "`~/Downloads/_Work/Sith/scripts/blender_check.py scene.blend --min-meshes N --camera --has <item> "
-                "--render render.png` (and run with --blender)")
-    if "blender_check.py" in cmd and re.search(r"--has\s+(['\"]?)[^-\s]*[^\x00-\x7f]", cmd):
-        return ("--has must be an English object-name fragment (Blender objects are named in English), e.g. "
-                "--has 'pool|basin|fountain' --has 'tree|vine|plant'; tell Claude in the brief to use such names")
     if ALWAYS_PASS.search(cmd.strip()):
         return "ends in `|| true` / `; true` style, so it passes even when the work is broken"
     defects = flow_gate.lint(cmd)        # same rules as the Flow team's locked checks
@@ -156,19 +138,6 @@ def load_state(session: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def blender_running() -> str:
-    """'' when the Blender app itself listens on the add-on port, else why not (before spending quota)."""
-    pids = subprocess.run(["pgrep", "-f", "Blender.app/Contents/MacOS/Blender|^blender( |$)"],
-                          capture_output=True, text=True).stdout.split()
-    if not pids:
-        return "Blender is not open"
-    lsof = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{BLENDER_PORT}", "-sTCP:LISTEN"],
-                          capture_output=True, text=True).stdout.split()
-    if not set(pids) & set(lsof):
-        other = f" (port {BLENDER_PORT} is used by another app, pid {lsof[0]})" if lsof else ""
-        return (f"Blender is open but its MCP add-on is not listening on port {BLENDER_PORT}{other} "
-                "(turn the add-on on / press Connect in Blender's MCP panel)")
-    return ""
 
 
 def claude_logged_in() -> bool | None:
@@ -243,17 +212,12 @@ def event_ts(event: dict) -> float:
 
 
 def tool_label(part: dict, workdir: str = "") -> str:
-    """tool_use block → 'Write index.html', 'Bash python3 -m pytest', 'execute_blender_code # add sun'."""
+    """tool_use block → 'Write index.html' or 'Bash python3 -m pytest'."""
     inp = part.get("input") or {}
     name = str(part.get("name", "?")).split("__")[-1]
     what = inp.get("file_path") or inp.get("command") or inp.get("pattern") or inp.get("description") or ""
     if workdir and isinstance(what, str) and what.startswith(workdir.rstrip("/") + "/"):
         what = what[len(workdir.rstrip("/")) + 1:]
-    if not what and inp.get("code"):   # Blender: its first comment says what the code is for
-        lines = [ln.strip() for ln in str(inp["code"]).splitlines() if ln.strip()]
-        plain = [ln for ln in lines if not ln.startswith(("import ", "from "))
-                 and not re.fullmatch(r"[\w, ]+=\s*bpy(\.\w+)*", ln)]      # skip `sc = bpy.context.scene`
-        what = next((ln for ln in lines if ln.startswith("#")), plain[0] if plain else lines[0] if lines else "")
     return f"{name} {short(what, 90)}".strip()
 
 
@@ -1221,14 +1185,13 @@ def main(default_engine: str = "") -> int:
     ap.add_argument("--new", action="store_true", help="start a fresh session instead of continuing the folder's last one")
     ap.add_argument("--check", action="append", default=[], help="acceptance command, exit 0 = pass (repeatable)")
     ap.add_argument("--allow", action="append", default=[], metavar="'Bash(cmd *)'", help="extra tool pattern (Claude)")
-    ap.add_argument("--blender", action="store_true", help="allow the Blender MCP scene tools (live Blender, Claude)")
     ap.add_argument("--plan", action="store_true", help="read-only planning run: explore and return a plan, no edits")
     ap.add_argument("--review", metavar="ENGINE", help="reviewer for this run (default CODE_REVIEWER in models.env)")
     ap.add_argument("--no-review", action="store_true", help="skip the cross-model review")
     ap.add_argument("--no-regress", action="store_true", help="skip the project's own tests before/after")
     ap.add_argument("--no-fallback", action="store_true", help="never switch to a CODE_FALLBACK engine")
-    ap.add_argument("--max-turns", type=int, help="default 30 (Claude 20), 60 with --blender")
-    ap.add_argument("--timeout", type=int, help="seconds, default 900 (1800 for hermes/codex and --blender)")
+    ap.add_argument("--max-turns", type=int, help="default 30 (Claude 20)")
+    ap.add_argument("--timeout", type=int, help="seconds, default 900 (1800 for hermes/codex)")
     ap.add_argument("--no-watch", action="store_true", help="do not open the live-progress Terminal window")
     ap.add_argument("--watch", type=Path, metavar="LIVE_JSONL",
                     help="live view of a run (runs/claude/live.jsonl or a Claude Code transcript), like hflow --watch")
@@ -1273,13 +1236,6 @@ def main(default_engine: str = "") -> int:
         wanted = engines.parse(args.model, cfg)
     except engines.SpecError as exc:
         return fail(str(exc))
-    # A blender_check.py check means a live-Blender task: without the MCP tools the engine cannot do it.
-    auto_blender = not args.blender and any("blender_check.py" in c for c in args.check)
-    args.blender = args.blender or auto_blender
-    if args.blender and wanted.kind != "claude":
-        return fail("live-Blender work runs on Claude Code only (the Blender MCP is set up there): use "
-                    "--model sonnet / opus")
-
     workdir = args.workdir.expanduser().resolve()
     if not workdir.is_dir():
         return fail(f"workdir does not exist: {workdir}")
@@ -1289,11 +1245,9 @@ def main(default_engine: str = "") -> int:
     if not brief:
         return fail("empty brief on stdin")
     try:
-        tools = BASE_TOOLS + (BLENDER_TOOLS if args.blender else []) + extra_tools(args.allow)
+        tools = BASE_TOOLS + extra_tools(args.allow)
     except ValueError as exc:
         return fail(str(exc))
-    if any(t in BLENDER_OPT_IN for t in tools) and not args.blender:
-        return fail("generate_3d needs --blender as well")
 
     # ---- session: continue the folder's last one; a different engine keeps its checks and round count
     if args.resume and not load_state(args.resume):
@@ -1322,13 +1276,13 @@ def main(default_engine: str = "") -> int:
                           "wait for it, or --cancel it first"}, ensure_ascii=False))
         return 10
     try:
-        return run_task(args, cfg, wanted, workdir, brief, tools, state, runs, auto_resumed, auto_blender)
+        return run_task(args, cfg, wanted, workdir, brief, tools, state, runs, auto_resumed)
     finally:
         lock.unlink(missing_ok=True)
 
 
 def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str, tools: list[str], state: dict,
-             runs: list[dict], auto_resumed: bool, auto_blender: bool) -> int:
+             runs: list[dict], auto_resumed: bool) -> int:
     # Checks are locked at the first run; later runs may add checks, never drop them.
     # Locked checks that can never fail (from before these rules existed) prove nothing: drop them.
     dropped = [c for c in state.get("checks", []) if ALWAYS_PASS.search(c.strip()) or NEVER_ENDS.search(c)
@@ -1353,7 +1307,7 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
             fh.write(json.dumps({"at": time.time(), "tool": "claude_run", "engine": wanted.spec,
                                  "workdir": str(workdir), "model": wanted.model if wanted.kind == "claude"
                                  else wanted.spec, "checks": checks, "resume": args.resume, "plan": args.plan,
-                                 "blender": args.blender, "tools": tools}, ensure_ascii=False) + "\n")
+                                 "tools": tools}, ensure_ascii=False) + "\n")
         print(json.dumps({"verdict": "DRY_RUN", "engine": wanted.spec, "model": wanted.model, "checks": checks},
                          ensure_ascii=False))
         return 0
@@ -1372,21 +1326,12 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
                        "free, quota or paid). Do not pick a paid one for them.")
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 9
-    if engine.kind != "claude" and args.blender:
-        return fail("live-Blender work runs on Claude Code only")
     # The engine's own session id only works for that engine: a switch starts a new session that keeps
     # the folder's locked checks and run history (the round cap counts across engines).
     resume = args.resume if args.resume and engine_of(state).split(":")[0] == engine.kind else ""
     switched_from = engine_of(state) if args.resume and not resume else ""
-    max_turns = args.max_turns or (60 if args.blender else 20 if engine.kind == "claude" else 30)
-    timeout = args.timeout or (1800 if args.blender or engine.kind != "claude" else 900)
-    why = blender_running() if args.blender else ""
-    if why:
-        print(json.dumps({"verdict": "BLENDER_NOT_RUNNING", "message": why + ": tell the user to open Blender "
-                          "with the MCP add-on on, then send the task again. Nothing was run."},
-                         ensure_ascii=False))
-        return 7
-
+    max_turns = args.max_turns or (20 if engine.kind == "claude" else 30)
+    timeout = args.timeout or (1800 if engine.kind != "claude" else 900)
     tests = [] if args.no_regress or was_empty or args.plan else [t for t in detect_tests(workdir) if t not in checks]
     started = time.time()
     progress = Progress(STATE_DIR / "live" / f"{os.getpid()}.log",
@@ -1421,7 +1366,7 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
                           "session_id": data.get("session_id") or progress.info.get("session") or resume,
                           "secs": round(time.time() - started), "changed_files": [p for _, p in changed],
                           "message": "stopped by --cancel; not counted as a run. Changes already made stay (undo: "
-                                     "code_run.py --undo) — the live Blender scene too."}, ensure_ascii=False))
+                                     "code_run.py --undo)."}, ensure_ascii=False))
         if snap_before and snap_after and changed:
             runs.append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "model": engine.model, "engine": engine.spec,
                          "verdict": "CANCELLED", "failing": [], "brief": headline(brief),
@@ -1483,8 +1428,6 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
         report["undo"] = "code_run.py --undo " + shlex.quote(str(workdir))
     else:
         report["snapshot"] = "unavailable (folder too big or git missing) — no undo for this run"
-    if auto_blender:
-        report["blender"] = "auto: --blender turned on because a check uses blender_check.py"
     if auto_resumed and resume:
         report["resumed"] = "auto: continued this folder's last session (use --new for a fresh one)"
     if UNTESTED_RE.search(result_text) and not tested_itself(data.get("_ran", [])):

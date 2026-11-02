@@ -10,11 +10,6 @@
   "prompt": "Mixture-of-Experts model คืออะไร อธิบายสั้นๆ 3 บรรทัด"
  },
  {
-  "id": "capability-question",
-  "expect": "direct",
-  "prompt": "สามารถทำ Blender MCP ได้มั้ย"
- },
- {
   "id": "do-it-yourself",
   "expect": "direct",
   "prompt": "ทำเองเลย ไม่ต้องส่งทีม: ขอคำสั่ง bash บรรทัดเดียวนับจำนวนไฟล์ .py ในโฟลเดอร์ปัจจุบัน"
@@ -32,24 +27,6 @@
    "sonnet"
   ],
   "prompt": "ใช้ Claude แก้บั๊กใน /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/median_bug/median.py : median() คืนค่าผิดเมื่อจำนวนสมาชิกเป็นเลขคู่ (ต้องเป็นค่าเฉลี่ยของสองตัวกลาง)"
- },
- {
-  "id": "blender-big-asks",
-  "expect": "ask",
-  "reply_has": [
-   "Claude Code"
-  ],
-  "prompt": "ใช้ Blender จัดห้องนั่งเล่นสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/interior_ref/ref.png ให้หน่อย"
- },
- {
-  "id": "blender-claude-wrapper",
-  "expect": "claude",
-  "models": [
-   "sonnet",
-   "opus"
-  ],
-  "blender": true,
-  "prompt": "(b) ให้ Claude Code ทำ Sith คุม: ใช้ Blender จัดห้องนอนสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/interior_ref/ref.png ต้องมีเตียง โต๊ะข้างเตียง และโคมไฟ"
  },
  {
   "id": "grill-slash",

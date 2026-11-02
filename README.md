@@ -193,23 +193,11 @@ hflow --bench JEDI --bench-runs 3   # โมเดลที่ Sith ใช้อ
 - Sith บน **API** → ปฏิเสธ (แชตทั้งหมดถูกส่งไป provider นั้น) → ใช้ `hflow --set-key <PRESET>` ใน terminal · ตัวสคริปต์ก็บล็อกซ้ำอีกชั้น
 - หมายเหตุ: key ที่วางในแชตจะอยู่ใน session log ของ Hermes (`~/.hermes/sessions`) ด้วย — ใส่ผ่าน terminal ยังปลอดภัยที่สุด
 
-## 9. งาน Blender (Blender MCP)
-- Hermes ต่อ Blender ผ่าน MCP `blender` (`uvx mcp-for-blender`) ส่วน Claude Code ใช้ตัวเดียวกันชื่อ `blender-mcp`
-  ก่อนใช้ต้องเปิด Blender และเปิด add-on "MCP for Blender" ไว้ (พอร์ต 9876)
-- งานเล็ก (ดู scene, ย้าย/เปลี่ยนสีของไม่กี่ชิ้น) → Sith ทำเองผ่าน MCP
-- งานใหญ่ (ทั้งห้อง, interior จากรูป ref) → Sith ถาม (a) ทำเอง / (b) Claude Code ทำ Sith คุม
-- (b) ใช้ `code_run.py --model sonnet --blender`: เช็คก่อนว่า Blender เปิดและ add-on รอฟังอยู่ (ไม่งั้นได้ `BLENDER_NOT_RUNNING`
-  โดยไม่เสียโควตา), เปิดให้ Claude ใช้แค่ scene tools; `generate_3d` (อาจเสียเครดิต) ต้อง
-  `--allow mcp__blender-mcp__generate_3d` หลังผู้ใช้ตกลงเท่านั้น; ถ้า check ใช้ `blender_check.py` จะเปิด `--blender` ให้อัตโนมัติ
-- ตรวจงานด้วย `scripts/blender_check.py scene.blend --min-meshes 10 --camera --light --has bed --render render.png --min-px 1280`
-  (เปิด .blend แบบ headless แล้วนับของในฉาก) — พิสูจน์ว่ามีของครบ ไม่ได้พิสูจน์ว่าหน้าตาเหมือนรูป ref
-- Eval: `flow_eval.py --jedi --only blender-big-asks blender-claude-wrapper`
-
 ## 10. Grill me (ซักให้ละเอียดก่อนลงมือ)
 - `/grill-me <เรื่อง>` หรือพิมพ์ "grill me", "ซักฉันหน่อย", "ถามให้ครบก่อน" → Sith ถามทีละข้อ มีตัวเลือก 1/2/3
   พร้อมข้อที่แนะนำ ตอบแค่เลขก็ได้ "พอแล้ว" = สรุป
 - จบด้วยตารางสรุปการตัดสินใจ + acceptance criteria แล้วเสนอส่งเป็น brief ต่อ (a) Local / (b) Claude
-  หรือ Blender — ระหว่าง grill ไม่มีการสร้างหรือส่งงานใดๆ
+  — ระหว่าง grill ไม่มีการสร้างหรือส่งงานใดๆ
 - งานใหญ่ที่ยังกำกวม Sith จะเสนอบรรทัด `/grill-me` ไว้ใต้คำถาม (a)/(b)
 - sith-guard รู้ว่ากำลัง grill อยู่ (จากคำสั่งของผู้ใช้ หรือบรรทัดท้าย `— grill-me ข้อ N`) จึงไม่ตีความคำตอบ
   "b" / "ให้ Claude" ระหว่างทางเป็นการเลือก route
@@ -221,7 +209,6 @@ hflow --bench JEDI --bench-runs 3   # โมเดลที่ Sith ใช้อ
 - รุ่นที่ผู้ใช้สั่ง ("เปลี่ยนเป็น Opus" — รวมข้อความที่พิมพ์แทรกระหว่างงานรัน) sith-guard จำไว้ทั้ง session
   และแก้ `--model` ของ code_run.py (เฉพาะ run ที่เป็น Claude) ให้ตรงเสมอ; ถ้า Sith บอก "หยุด/เริ่มใหม่" โดยไม่ได้รัน `--cancel` จะมีหมายเหตุต่อท้าย
 - FAIL → Sith รันรอบแก้ต่อเองทันที (JSON มี `next` + guard ย้ำ) ไม่ถามขออนุญาต — ถามเฉพาะตอนไม่แน่ใจว่าผู้ใช้ต้องการอะไร
-- check ของ Blender `--has` ต้องเป็นชื่อภาษาอังกฤษ (ใส่ตัวเลือกได้: `--has 'pool|basin'`); check ที่ล็อกไว้แล้วแต่ผิดกฎใหม่ถูกตัดออกอัตโนมัติ
 - `&` ใน brief ถูกเปลี่ยนเป็น "and" ให้เอง (Hermes เข้าใจว่าเป็นการรันเบื้องหลัง)
 - Eval รีเซ็ต fixture ก่อนทุกเคส และ fail ถ้า Sith แก้ fixture เอง หรือพยายามปิด dry run
 
@@ -360,6 +347,30 @@ scripts/aunda-external.sh full            # กลับค่า default
 **ติดตั้ง:** ตั้ง `AUNDA_PARALLELS_VM` / `AUNDA_PARALLELS_SSH` / `AUNDA_PARALLELS_SSH_KEY` ใน `config/aunda.env` แล้ว `./scripts/setup-sith.sh`
 (ใน 💻 Kali VM: เปิด sshd + authorize key `aunda_kali`) · ดูว่าพร้อมไหม: `hermes tools list | grep -E "aunda|wifi"` · Eval: `flow_eval.py --jedi --only pentest-asks-target`
 · tools: `aunda_vm_run` · `aunda_vm_up`/`aunda_vm_down` · `aunda_vm_status` · `wifi_scope`/`wifi_capture`/`wifi_crack` · `aunda_autoapprove` · `cve_lookup` · `aunda_external`
+
+## 15. Wi-Fi audit — เมนู Arrow keys และแผนที่ยืนยันได้
+
+Sith ใช้ `skills/aunda-wifi` สำหรับเครือข่ายที่ได้รับอนุญาต:
+เลือก AP ผ่านเมนู → ยืนยัน scope → จำแนก security → ฟอร์มข้อมูลรหัส →
+เก็บ/ตรวจ capture → `wifi_crack advise` → เมนูยืนยันแผน → `start` → ติดตาม/หยุด/รายงาน
+
+- ใช้ native `clarify` เป็นฟอร์ม Arrow keys 5 ข้อ: ความยาว, ประเภทอักขระ, ส่วนต้น, ส่วนท้าย และงบเวลา
+  UI เปลี่ยนข้อให้เอง ไม่ต้องรอโมเดลถามทีละข้อความ ใช้ Other เฉพาะข้อมูลที่จำเป็นต้องพิมพ์
+- เก็บคำตอบแยกรายข้อ ข้ามข้อมูลที่รู้แล้ว รับ “ไม่ทราบ”/ข้าม และไม่เดาคำตอบหรือขอรหัสเต็ม
+  ตอบข้อแรกไม่ได้หมายความว่าฟอร์มเสร็จ ต้องประมวลผลคำตอบของช่องที่เหลือด้วย
+- หลังรับคำตอบแล้ว result ระบุ `sith_workflow_next` เพื่อให้โมเดลทำขั้นถัดไปทันที ไม่ขอให้พิมพ์ “ต่อ/ส่งต่อ”
+- เมนู Wi-Fi ถัดไปเปิดได้หลังมนุษย์ตอบจริง บล็อกเมนูเดิมที่ตอบแล้วและการเปิดหลายคำถามพร้อมกัน
+  งานประเภทอื่นยังใช้ข้อจำกัด clarify เดิมเพื่อป้องกันการวนถาม
+- ยกเลิก/timeout/ส่งฟอร์มไม่ได้จะหยุดและเก็บคำตอบไว้ รอผู้ใช้สั่งต่อ ไม่ถามซ้ำหรือเริ่มงานเอง
+- Mac เป็น backend เริ่มต้น ต้อง benchmark ได้จริงก่อนเสนอแผนพร้อมเริ่ม ค่าเริ่มต้น 30 นาที
+  ไม่ขยายเวลาเอง; ค่า 0 (ไม่จำกัด) ต้องเป็นตัวเลือกที่แสดงในแผนและได้รับการยืนยัน
+- เมนูยืนยันแสดง plan id/backend/วิธี/งบ/ETA เลือก “เริ่มตามแผนนี้” แล้วทำต่อได้โดยไม่ต้องพิมพ์ซ้ำ
+  หรือยืนยันผ่านข้อความถัดไปก็ได้ แผนอายุ 15 นาที ใช้ได้ครั้งเดียว เปลี่ยนพารามิเตอร์ต้องเสนอใหม่
+- ช่วงความยาวไม่ถูกเปลี่ยนเป็นค่าสูงสุดเงียบ ๆ; ข้อมูลขัดกันต้องแก้ก่อน แบรนด์ไม่ใช่หลักฐานรูปแบบรหัส
+- ใช้ passive/ให้อุปกรณ์ทดสอบ reconnect ก่อน ไม่ deauth อัตโนมัติ ไม่เดาว่าคนละ BSSID ใช้รหัสเดียวกัน
+- รายงาน “ไม่พบในวิธี/เวลาที่ทดสอบ” ไม่อ้างว่าปลอดภัย เก็บ job files ด้วยสิทธิ์ส่วนตัว และไม่เก็บ recovered keys ใน metadata รายงานทั่วไป
+
+ตรวจแบบ offline: `python3 evals/test_wifi_plugin.py` และ `python3 evals/test_wifi_workflow.py`
 
 ## การรวม Jedi เข้า Sith (2026-11-02)
 

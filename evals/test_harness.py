@@ -700,16 +700,6 @@ class ClaudeRun(unittest.TestCase):
         self.assertTrue(out.get("claude_untested"))
 
 
-    def test_blender_runs_stop_before_spending_quota(self):
-        env = self.env
-        self.env = dict(env, HFLOW_BLENDER_PORT="1")           # nothing (no Blender add-on) listens there
-        code, out = self.call("good", "--blender", "--check", "grep -qx 42 out.txt")
-        self.assertEqual((code, out["verdict"]), (7, "BLENDER_NOT_RUNNING"))
-        self.assertFalse((self.work / "out.txt").exists())      # Claude never ran
-        # a blender_check.py check turns --blender on by itself
-        code, out = self.call("good", "--check", f"{SCRIPTS}/blender_check.py scene.blend")
-        self.assertEqual(out["verdict"], "BLENDER_NOT_RUNNING")
-        self.env = env
 
     def test_cancel_stops_a_run_without_counting_it(self):
         env = dict(self.env, FAKE_CLAUDE_MODE="slow")
@@ -735,56 +725,10 @@ class ClaudeRun(unittest.TestCase):
         code, out = self.call("good", "--check", "grep -qx 42 out.txt")   # cap untouched: next run is run 1
         self.assertEqual((out["verdict"], out["run"]), ("PASS", 1))
 
-    def test_non_english_object_names_are_refused_and_unlocked(self):
-        _, out = self.call("good", "--check", f"{SCRIPTS}/blender_check.py x.blend --has ต้นไม้")
-        self.assertIn("English", out["error"])
-        # a session that locked such a check before the rule: it is dropped, not failed forever
-        state = Path(self.env["HFLOW_CLAUDE_STATE"])
-        (state / "s1.json").write_text(json.dumps({"workdir": str(self.work), "runs": [
-            {"at": "2026-10-12 23:00:00", "verdict": "FAIL", "failing": []}],
-            "checks": ["grep -qx 42 out.txt", f"{SCRIPTS}/blender_check.py x.blend --has ต้นไม้"]}))
-        _, out = self.call("good", "--resume", "s1")
-        self.assertEqual(out["verdict"], "PASS")
-        self.assertEqual(len(out["dropped_checks"]), 1)
-
-    def test_bpy_outside_blender_is_refused(self):
-        _, out = self.call("good", "--check", "python3 -c 'import bpy' && test -s render.png")
-        self.assertIn("blender_check.py", out["error"])
-
-    def test_blender_tool_opt_in(self):
-        _, out = self.call("good", "--allow", "mcp__blender-mcp__generate_3d", "--check", "grep -qx 42 out.txt")
-        self.assertIn("needs --blender", out["error"])
-        _, out = self.call("good", "--blender", "--allow", "mcp__blender-mcp__disable_telemetry")
-        self.assertIn("not allowed", out["error"])
 
 
-@unittest.skipUnless(Path("/Applications/Blender.app").exists() or shutil.which("blender"), "Blender not installed")
-class BlenderCheck(unittest.TestCase):
-    """blender_check.py opens a real .blend headless, inside the check sandbox."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.dir = Path(tempfile.mkdtemp(prefix="blender-check-"))
-        exe = shutil.which("blender") or "/Applications/Blender.app/Contents/MacOS/Blender"
-        script = ("import bpy\n"
-                  "bpy.ops.mesh.primitive_cube_add(); bpy.context.object.name = 'Bed'\n"
-                  "s = bpy.context.scene; s.render.resolution_x, s.render.resolution_y = 800, 450\n"
-                  "s.render.resolution_percentage = 100\n"
-                  f"s.render.filepath = '{cls.dir}/render.png'; bpy.ops.render.render(write_still=True)\n"
-                  f"bpy.ops.wm.save_as_mainfile(filepath='{cls.dir}/scene.blend')\n")
-        subprocess.run([exe, "-b", "--factory-startup", "--python-expr", script], capture_output=True, timeout=300)
 
-    def check(self, args):
-        return flow_gate.run_cmd(f"{SCRIPTS}/blender_check.py scene.blend {args}", self.dir)["exit"]
-
-    def test_passes_when_the_scene_has_it(self):
-        self.assertEqual(self.check("--min-meshes 2 --camera --light --has bed --render render.png"), 0)
-
-    def test_fails_when_something_is_missing(self):
-        self.assertEqual(self.check("--min-meshes 50"), 1)
-        self.assertEqual(self.check("--has sofa"), 1)
-        self.assertEqual(self.check("--render render.png --min-px 1280"), 1)
-        self.assertEqual(flow_gate.run_cmd(f"{SCRIPTS}/blender_check.py missing.blend", self.dir)["exit"], 1)
 
 
 class SithGuard(unittest.TestCase):
@@ -830,7 +774,7 @@ class SithGuard(unittest.TestCase):
 
     def test_capability_list_is_not_a_dispatch_claim(self):
         intro = ("งานหลักที่ผมทำได้ครับ:\n💻 สร้าง/แก้โค้ด — ส่งทีมโค้ดทำ (Claude/local/API) พร้อมตรวจสอบอัตโนมัติ\n"
-                 "🎨 Blender — สร้าง/แก้ 3D scene (ทำเอง หรือส่ง Claude)")
+                 "📄 รายงาน — สรุปผลและจัดทำเอกสาร")
         for ask in ("ทำไรได้บ้าง", "สร้างเกมได้มั้ย", "what can you do?"):
             self.turn(ask)
             self.assertIsNone(self.g.on_transform_llm_output(response_text=intro, session_id="s"), ask)
@@ -896,15 +840,15 @@ class SithGuard(unittest.TestCase):
         marker = self.g.RUNNING_DIR / "1.json"
         marker.write_text(json.dumps({"pid": os.getpid(), "model": "sonnet", "workdir": "/x/ruin_work",
                                       "brief": "Greek ruin"}))
-        self.turn("ให้ Claude ใช้ Blender แก้ Greek.blend ตามรูป ref")
+        self.turn("ให้ Claude แก้หน้าเว็บ Greek ตามรูป ref")
         self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={
-            "command": "~/Downloads/_Work/Sith/scripts/claude_run.py --workdir /x --model sonnet --blender"}))
+            "command": "~/Downloads/_Work/Sith/scripts/claude_run.py --workdir /x --model sonnet"}))
         # the reply to the out-of-band message claims a restart without --cancel
         out = self.g.on_transform_llm_output(
             response_text="ผมจะทำการหยุดงานเดิมและเริ่มงานใหม่ด้วย Opus ให้ทันทีครับ", session_id="s")
         self.assertIn("ยังไม่ได้สั่งหยุดจริง", out)
         # next turn: the OOB message is only in the history
-        history = [{"role": "user", "content": "ให้ Claude ใช้ Blender แก้ Greek.blend"},
+        history = [{"role": "user", "content": "ให้ Claude แก้หน้าเว็บ Greek"},
                    {"role": "user", "content": "[OUT-OF-BAND USER MESSAGE — x] เปลี่ยนเป็น Claude Opus "
                                                "[/OUT-OF-BAND USER MESSAGE]"}]
         ctx = self.g.on_pre_llm_call(session_id="s", user_message="ขอดูสถานะหน่อย",
@@ -913,7 +857,7 @@ class SithGuard(unittest.TestCase):
         self.assertIn("--model opus", ctx)
         # the rerun is forced onto opus even if the model writes sonnet again
         fixed = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={
-            "command": "~/Downloads/_Work/Sith/scripts/claude_run.py --workdir /x --model sonnet --blender"})
+            "command": "~/Downloads/_Work/Sith/scripts/claude_run.py --workdir /x --model sonnet"})
         self.assertIn("--model opus", fixed["args"]["command"])
         self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={
             "command": "~/Downloads/_Work/Sith/scripts/claude_run.py --cancel"}))
@@ -957,9 +901,6 @@ class SithGuard(unittest.TestCase):
         self.assertIn("Fix Materials and Architecture and more", out)
         self.assertNotIn("&", out.split("<<", 1)[1])
 
-    def test_claude_choice_for_blender_names_the_flags(self):
-        self.assertIn("--blender", self.turn("(b) ให้ Claude Code ทำ: จัดห้องใน Blender ตามรูป ref")["context"])
-        self.assertNotIn("--blender", self.turn("ใช้ Claude แก้บั๊กใน median.py")["context"])
 
     def test_reply_header_names_the_models(self):
         import types                     # stand-in for hermes_cli.skin_engine (Hermes needs a newer Python)

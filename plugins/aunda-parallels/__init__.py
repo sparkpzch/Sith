@@ -934,10 +934,10 @@ def _capture_finish(ctx, run_id, session_id, out, sout, meta):
                   "capture_pcapng": f"{out}.pcapng", "capture_22000": f"{out}.22000" if hash_ok else None,
                   "ts": time.time(), "raw_tail": sout.strip()[-400:]}
         if not hash_ok:
-            record["warning"] = ("No PMKID/EAPOL captured. The AP may not expose a PMKID (WPA3-SAE, PMF, or "
-                                 "PMKID disabled) — try method='handshake' with deauth while a client is "
-                                 "connected, move closer, or confirm the channel. Note: hcxdumptool is "
-                                 "unreliable inside a VM; if it errors, capture a handshake instead.")
+            record["warning"] = ("No suitable PMKID/EAPOL captured. Check AP security, channel and driver diagnostics; "
+                                 "PMF alone does not establish PMKID availability. For confirmed WPA2-PSK, "
+                                 "prefer an owner-controlled test-client reconnect. Do not automatically "
+                                 "fall back to deauth or use the WPA2 route for SAE-only/Enterprise.")
         _save_artifact(ctx, session_id, record)
         _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session_id": session_id, "event": "wifi_capture",
                      "bssid": bssid, "approval": mode, "method": "pmkid", "hash22000_ready": hash_ok})
@@ -1268,6 +1268,7 @@ def _crack_launch_script(jobdir, cap, total_budget, phase_cap, plan, seed_words=
     if seed_words:
         seed_setup = "printf '%s\\n' " + " ".join(shlex.quote(w) for w in seed_words) + ' > "$SEED"\n'
     driver = r'''set +e
+umask 077
 JOB=@JOB@
 CAP=@CAP@
 TB=@TB@
@@ -1289,7 +1290,7 @@ phase(){
   NAME="$1"; shift
   echo "$NAME" > "$JOB/phase"
   RT=0
-  if [ "$TB" -gt 0 ]; then EL=$(( $(date +%s) - START )); RT=$(( TB - EL )); if [ "$RT" -le 0 ]; then echo done > "$JOB/state"; return 0; fi; fi
+  if [ "$TB" -gt 0 ]; then EL=$(( $(date +%s) - START )); RT=$(( TB - EL )); if [ "$RT" -le 0 ]; then echo budget_exhausted > "$JOB/state"; return 0; fi; fi
   if [ "$PC" -gt 0 ] && { [ "$RT" -eq 0 ] || [ "$PC" -lt "$RT" ]; }; then RT="$PC"; fi
   RTF=""; [ "$RT" -gt 0 ] && RTF="--runtime $RT"
   echo "=== phase $NAME runtime=${RT} ===" >> "$JOB/log"
@@ -1297,7 +1298,11 @@ phase(){
   if "$HC" -m 22000 --potfile-path "$POT" "$H" --show 2>/dev/null | grep -q ':'; then echo cracked > "$JOB/state"; fi
 }
 @CALLS@
-[ "$(cat "$JOB/state" 2>/dev/null)" = running ] && echo done > "$JOB/state"
+if [ "$(cat "$JOB/state" 2>/dev/null)" = running ]; then
+  if [ "$TB" -gt 0 ] && [ "$(( $(date +%s) - START ))" -ge "$TB" ]; then
+    echo budget_exhausted > "$JOB/state"
+  else echo done > "$JOB/state"; fi
+fi
 exit 0
 '''
     for k, v in {"@JOB@": shlex.quote(jobdir), "@CAP@": _vm_token(cap), "@TB@": str(int(total_budget)),
@@ -1307,7 +1312,7 @@ exit 0
     jq = shlex.quote(jobdir)
     # setsid gives the job its own process group (clean cancel) but macOS has no setsid — fall back
     # to a plain background nohup there. $! is the driver pid either way (also the pgid under setsid).
-    launch = ("set +e\n"
+    launch = ("set +e\numask 077\n"
               f"mkdir -p {jq}\n"
               f"cat > {jq}/driver.sh <<'AUNDA_DRIVER_EOF'\n{driver}\nAUNDA_DRIVER_EOF\n"
               f"cd {jq}\n"
@@ -1320,13 +1325,13 @@ exit 0
 
 def _parse_show(block):
     """hashcat -m 22000 --show prints '<hash>:<password>'; the hash itself has no ':', so the
-    password is everything after the LAST ':'. The ESSID is the 4th '*'-field of the hash, hex."""
+    password is everything after the FIRST ':'. The ESSID is the 4th '*'-field of the hash, hex."""
     keys = []
     for line in block:
         line = line.strip()
         if ":" not in line:
             continue
-        hash_part, password = line.rsplit(":", 1)
+        hash_part, password = line.split(":", 1)
         essid = ""
         # 22000 hash: WPA*TYPE*PMKID-or-MIC*MAC_AP*MAC_STA*ESSID_HEX*... -> ESSID is field #5
         parts = hash_part.split("*")
@@ -1426,8 +1431,10 @@ def _crack_read_status(ctx, jobdir, backend="vm", hashcat_bin="hashcat", timeout
 
 
 def _crack_backend(args):
-    b = (args.get("backend") or "vm").strip().lower()
-    return b if b in ("vm", "mac") else "vm"
+    b = (args.get("backend") or "mac").strip().lower()
+    if b not in ("vm", "mac"):
+        raise ValueError("backend must be mac or vm; do not silently switch backends")
+    return b
 
 
 def _crack_backend_setup(ctx, backend, args):
@@ -1561,70 +1568,114 @@ def _backend_hashrate(ctx, backend, hashcat_bin, hc_opts, timeout=240):
 
 
 def _advise_from_hints(hints):
-    """Turn clarifying answers into {attack, mask?, mask_charset?, phase_order?, words?, keyspace, why}.
-    keyspace is set only when it is a bounded mask (so an ETA can be predicted)."""
-    h = hints or {}
-    if h.get("is_phone_th"):
-        return {"attack": "mask", "mask": "0" + "?d" * 9, "keyspace": 10 ** 9,
-                "why": "TH mobile number: leading 0 + 9 digits"}
-    brand = (h.get("brand") or "").strip()
-    if brand:
-        return {"attack": "auto", "phase_order": ["vendor", "essid_seed", "wordlist", "rules", "digits"],
-                "keyspace": None, "why": f"router/ISP '{brand}': try default-key (vendor) masks first"}
-    charset = [c for c in (h.get("charset") or []) if c in _CHARSET]
-    length, lo, hi = h.get("length"), h.get("length_min"), h.get("length_max")
+    """Use remembered facts without silently changing lengths or inventing a vendor shape."""
+    h = dict(hints or {})
+    for key in ("length", "length_min", "length_max"):
+        if key in h and (isinstance(h[key], bool) or not isinstance(h[key], int)
+                         or not 8 <= h[key] <= 63):
+            raise ValueError(f"{key} must be an integer between 8 and 63; clarify the remembered length")
+    lo, hi = h.get("length_min"), h.get("length_max")
+    if lo is not None and hi is not None and lo > hi:
+        raise ValueError("length_min exceeds length_max; clarify the range")
+    length = h.get("length")
+    if length is not None and ((lo is not None and length < lo) or (hi is not None and length > hi)):
+        raise ValueError("exact length conflicts with the remembered range")
     prefix, suffix = str(h.get("prefix") or ""), str(h.get("suffix") or "")
-    words = _norm_words(h.get("words"))
-    if charset and (length or hi):
-        L = int(length) if length else int(hi)
-        L = max(_WPA2_MIN_LEN, min(L, 63))
-        mid = max(0, L - len(prefix) - len(suffix))
+    if h.get("is_phone_th"):
+        if length not in (None, 10) or (lo is not None and lo > 10) or (hi is not None and hi < 10):
+            raise ValueError("phone hint conflicts with the remembered length")
+        if prefix and not prefix.startswith("0"):
+            raise ValueError("phone hint conflicts with the remembered prefix")
+        if any(c not in "0123456789" for c in prefix + suffix):
+            raise ValueError("phone hint conflicts with non-digit prefix/suffix")
+        h["charset"], length, prefix = ["digit"], 10, prefix or "0"
+    charset = list(dict.fromkeys(h.get("charset") or []))
+    if any(c not in _CHARSET for c in charset):
+        raise ValueError("unknown charset; clarify the character types")
+    if length is None and lo is not None and lo == hi:
+        length = lo
+    if length is not None and len(prefix) + len(suffix) > length:
+        raise ValueError("prefix plus suffix exceeds total length; clarify overlapping/incorrect hints")
+    if charset and length is not None:
+        if not (prefix + suffix).isascii():
+            raise ValueError("non-ASCII remembered text needs a wordlist plan, not a byte-mask length guess")
+        mid = length - len(prefix) - len(suffix)
         if len(charset) == 1:
-            ph, setsize, cs = _CHARSET[charset[0]][0], _CHARSET[charset[0]][1], ""
+            ph, size, cs = _CHARSET[charset[0]][0], _CHARSET[charset[0]][1], ""
         else:
             cs = "".join(_CHARSET[c][0] for c in charset)
-            ph, setsize = "?1", sum(_CHARSET[c][1] for c in charset)
-        mask = _mask_escape(prefix) + ph * mid + _mask_escape(suffix)
-        rec = {"attack": "mask", "mask": mask, "keyspace": setsize ** mid if mid else 1,
-               "why": (f"length {L}, charset {'+'.join(charset)}"
-                       + (f", prefix '{prefix}'" if prefix else "") + (f", suffix '{suffix}'" if suffix else ""))}
+            ph, size = "?1", sum(_CHARSET[c][1] for c in charset)
+        rec = {"attack": "mask", "mask": _mask_escape(prefix) + ph * mid + _mask_escape(suffix),
+               "keyspace": size ** mid,
+               "why": f"exact length {length}; unknown positions use {'+'.join(charset)}; literal prefix/suffix preserved"}
         if cs:
             rec["mask_charset"] = cs
-        if lo and hi and int(lo) != int(hi):
-            rec["note"] = "a length range was given; the mask uses the max — pin the exact length to shrink it"
         return rec
+    words = _norm_words(h.get("words"))
+    rec = {"attack": "auto", "phase_order": (["essid_seed"] if words else []) + ["wordlist", "rules"],
+           "keyspace": None, "why": "bounded dictionary/rules search; no unconstrained brute-force phases"}
     if words:
-        return {"attack": "auto", "phase_order": ["essid_seed", "wordlist", "rules"], "words": words,
-                "keyspace": None, "why": "targeted wordlist from your words + rules, then the dictionary"}
-    return {"attack": "auto", "keyspace": None, "why": "no narrowing hints — run the full staged auto plan"}
+        rec["words"] = words
+    notes = []
+    if length is not None:
+        notes.append("exact length remembered but character set unknown; dictionary candidates are not length-filtered")
+    if lo is not None or hi is not None:
+        notes.append("length range retained as context; this is not exhaustive across that range; choose an exact length for a mask")
+    if prefix or suffix:
+        notes.append("remembered prefix/suffix are context only in this dictionary plan; candidates are not filtered by them")
+    if h.get("brand"):
+        notes.append("router brand is context only; no vendor password shape has been established")
+    if notes:
+        rec["note"] = "; ".join(notes)
+    return rec
 
 
 def wifi_crack(ctx, args, session_id="", **kwargs):
     """Offline-crack a captured handshake/PMKID, detached, on a chosen backend (VM=CPU or Mac=GPU).
-    No radio, no root. Staged `auto` plan by default; runtime can be unlimited; poll/cancel anytime."""
+    No radio, no root. Staged `auto` plan by default; default budget is 30 minutes; explicit unlimited must be confirmed; poll/cancel anytime."""
     action = (args.get("action") or "start").strip().lower()
     if action not in ("start", "status", "cancel", "methods", "advise"):
         action = "start"
-    backend = _crack_backend(args)
+    try:
+        backend = _crack_backend(args)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
 
     # ---- turn clarifying answers (hints) into a narrowed attack + its predicted ETA ----
     if action == "advise":
         try:
             hashcat_bin, hc_opts, _wl, _rule = _crack_backend_setup(ctx, backend, args)
             rec = _advise_from_hints(args.get("hints") or {})
-            rec["backend"] = backend
-            if rec.get("keyspace"):
-                if backend == "vm":
-                    ok_vm, detail = _vm_reachable(ctx)
-                    if not ok_vm:
-                        return json.dumps({"error": f"Kali VM unreachable — {detail}"})
-                rate = _backend_hashrate(ctx, backend, hashcat_bin, hc_opts)
-                if rate:
-                    rec["hashrate_hs"] = int(rate)
-                    rec["eta_seconds"] = int(rec["keyspace"] / rate)
-                    rec["eta"] = _human_eta(rec["keyspace"] / rate)
-            rec["next"] = ("show `why`+`eta` to the user, confirm, then call action='start' with the "
-                           "returned attack/mask/mask_charset/phase_order/words (plus capture, backend, essid)")
+            cap = (args.get("capture") or "").strip()
+            if not cap:
+                return json.dumps({"error": "advise needs the verified capture path to bind the plan to its evidence"})
+            if backend == "vm":
+                ok_vm, detail = _vm_reachable(ctx)
+                if not ok_vm:
+                    return json.dumps({"error": f"Kali VM unreachable — {detail}"})
+            rate = _backend_hashrate(ctx, backend, hashcat_bin, hc_opts)
+            if not rate or rate <= 0:
+                return json.dumps({"error": "backend benchmark unavailable; no ready compute device/speed verified; do not start or install runtimes automatically",
+                                   "backend": backend, "backend_ready": False})
+            budget = int(args.get("max_runtime", 1800))
+            phase_budget = int(args.get("phase_runtime", 600))
+            if budget < 0 or (0 < budget < 30) or phase_budget < 0:
+                raise ValueError("invalid time budget: total is 0 (explicit unlimited) or at least 30 seconds; phase budget cannot be negative")
+            if budget and (phase_budget == 0 or phase_budget > budget):
+                phase_budget = budget
+            rec.update(backend=backend, backend_ready=True, hashrate_hs=int(rate),
+                       max_runtime=budget, phase_runtime=phase_budget, plan_id=uuid.uuid4().hex[:8])
+            rec["eta_seconds"] = int(rec["keyspace"] / rate) if rec.get("keyspace") else None
+            rec["eta"] = _human_eta(rec["keyspace"] / rate) if rec.get("keyspace") else "unknown: dictionary/rules candidate count not measured"
+            rec["coverage"] = ("partial within time budget" if budget and rec.get("keyspace", 0)
+                               and rec["keyspace"] / rate > budget else "only the selected candidate plan; not proof of password strength")
+            start = {k: args[k] for k in ("capture", "capture_is_local", "essid", "wordlist", "rule") if k in args}
+            start.update({k: rec[k] for k in ("backend", "attack", "mask", "mask_charset", "phase_order", "words",
+                                             "max_runtime", "phase_runtime") if k in rec})
+            rec["start_args"] = start
+            rec["next"] = ("Show plan_id, remembered facts/unknowns, why, note, measured speed, eta and time budget. "
+                           "Ask the user to confirm and END THE TURN. Only after their next confirmation "
+                           "call action='start' with exactly start_args; never start in the advice turn.")
             return json.dumps(rec, ensure_ascii=False)
         except Exception as exc:
             return json.dumps({"error": str(exc)})
@@ -1678,7 +1729,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
     run_id = uuid.uuid4().hex[:12]
     try:
         cap = (args.get("capture") or "").strip()
-        mask = (args.get("mask") or "").strip()
+        mask = args.get("mask") or ""   # leading/trailing spaces may be literal password characters
         mask_charset = (args.get("mask_charset") or "").strip()   # custom set #1 for attack='mask'
         essid = (args.get("essid") or "").strip()   # seeds the essid_seed phase; optional
         words = args.get("words")                    # extra seed words (owner/context) for essid_seed
@@ -1692,16 +1743,14 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         attack = (args.get("attack") or "auto").strip().lower()
         if attack not in ("auto", "wordlist", "rules", "mask", "combinator"):
             attack = "auto"
-        # runtime: 0 (or unset) = UNLIMITED total; any positive value is a cap (min 30s), no ceiling.
-        max_runtime = int(args.get("max_runtime", 0) or 0)
-        if max_runtime < 0:
-            max_runtime = 0
-        elif 0 < max_runtime < 30:
-            max_runtime = 30
+        # runtime: default is 30 minutes; explicit 0 is unlimited and must be confirmed in the plan.
+        max_runtime = int(args.get("max_runtime", 1800))
+        if max_runtime < 0 or 0 < max_runtime < 30:
+            raise ValueError("max_runtime must be 0 (explicit unlimited) or at least 30 seconds")
         # per-phase cap keeps a staged/unlimited run moving past an infeasible phase; 0 = none.
-        phase_runtime = int(args.get("phase_runtime", 3600) or 0)
+        phase_runtime = int(args.get("phase_runtime", 600) or 0)
         if phase_runtime < 0:
-            phase_runtime = 0
+            raise ValueError("phase_runtime cannot be negative")
         initial_wait = max(0, min(int(args.get("initial_wait", 15) or 0), 120))
         order = args.get("phase_order")
         if isinstance(order, str):
@@ -1749,7 +1798,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         deadline = time.time() + initial_wait
         while True:
             fields, keys, raw = _crack_read_status(ctx, jobdir, backend, hashcat_bin)
-            if fields.get("STATE") in ("cracked", "done", "canceled", "NOHASH") or time.time() >= deadline:
+            if fields.get("STATE") in ("cracked", "done", "budget_exhausted", "canceled", "NOHASH") or time.time() >= deadline:
                 break
             time.sleep(min(5, max(1, initial_wait // 3)))
         state = fields.get("STATE") or "running"
@@ -1768,13 +1817,13 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
             # on the Mac GPU with backend='mac'.
             record["state"] = "no_device"
             record["error"] = (f"hashcat found no compute device on backend '{backend}', so nothing was "
-                               "cracked. In the Kali VM install an OpenCL runtime (sudo apt install "
-                               "pocl-opencl-icd), or use backend='mac' to crack on the Mac GPU.")
+                               "cracked. Stop and verify a working backend with the operator; do not install "
+                               "runtimes or change backends automatically.")
         elif state == "running":
             record["message"] = (f"Crack running detached on the {record['device']}. Poll with "
                                   f"wifi_crack(action='status', run_id='{run_id}', backend='{backend}'), "
                                   "or stop with action='cancel'.")
-        _save_artifact(ctx, session_id, record)
+        _save_artifact(ctx, session_id, {k: v for k, v in record.items() if k != "keys"})
         _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session_id": session_id, "event": "wifi_crack",
                      "capture": cap, "backend": backend, "state": state, "cracked": bool(keys)})
         return json.dumps(record, ensure_ascii=False)
@@ -1949,7 +1998,7 @@ def register(ctx):
     ctx.register_tool(
         name="wifi_crack", toolset="aunda",
         schema={"name": "wifi_crack",
-                "description": "Offline-crack a captured WPA handshake/PMKID (a .cap or .22000 file in the VM, from wifi_capture) with hashcat -m 22000. No radio, no root. Runs DETACHED in the VM so it survives the call: action='start' (default) launches it and returns a run_id; action='status' polls it (state/phase/cracked keys); action='cancel' stops it. attack='auto' (default) runs a staged plan ordered by cracks-per-second: wordlist → wordlist+rules → essid_seed (words built from the network NAME + rules — pass `essid`; catches keys like 'Jpn2024') → digits (8, 9 and 10 digits) → phone_th (10-digit TH mobile, 0+9) → vendor/ISP default masks → lower/alnum 8-char masks → combinator, stopping at the first hit. Or pick a single mode: 'wordlist', 'rules', 'mask' (needs `mask`), 'combinator'. IMPORTANT: WPA2 validates offline and all-or-nothing (PBKDF2, slow), so wordlists/rules/essid_seed crack far more per second than raw brute force; a pure-digit mask shorter than 8 can NEVER match (WPA2 keys are ≥8 chars; a 4-digit secret is a WPS PIN, a different online attack); and the brute masks are fixed-shape — a mixed-case/variable-length key like 'Jpnnnnn19' is caught by rules/essid_seed, NOT by lower/alnum masks (for that exact shape add the opt-in 'mixed9' phase, upper+6 lower+2 digits — huge on CPU). max_runtime=0 means UNLIMITED (no 180-min ceiling); any positive value caps total seconds. phase_runtime caps each phase so a staged/unlimited run keeps moving past an infeasible brute phase. Only run on captures from networks you are authorized to test.",
+                "description": "Authorized WPA2-PSK offline testing only. First ask what the user remembers: total length, character types, literal prefix/suffix and relevant words; accept unknown answers. Call advise with those hints and the verified capture, show the returned plan_id/start_args, real benchmark/ETA and budget, then wait for the next user confirmation before start. Default backend mac; default total budget 1800 seconds. No benchmark means do not launch. No automatic deauth, backend switches, runtime installation, time extensions or unbounded brute force. status/cancel need run_id and backend, not capture. Only selected candidates are tested; not found is not proof of security.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["start", "status", "cancel", "methods", "advise"], "default": "start", "description": "start a job | poll it | stop it | 'methods' = benchmark the backend and list each method with its predicted ETA | 'advise' = turn clarifying answers (`hints`) into a narrowed attack (mask/wordlist) + its ETA. BEST PRACTICE: ask the user what they know, call 'advise', confirm, then 'start' with what it returns"},
                     "hints": {"type": "object", "description": "for action='advise' — what the user knows: {length | length_min,length_max; charset: subset of ['digit','lower','upper','symbol']; prefix; suffix; words: [context words]; is_phone_th; brand}. More hints => smaller keyspace/ETA", "properties": {
@@ -1958,7 +2007,7 @@ def register(ctx):
                         "prefix": {"type": "string"}, "suffix": {"type": "string"},
                         "words": {"type": "array", "items": {"type": "string"}},
                         "is_phone_th": {"type": "boolean"}, "brand": {"type": "string"}}},
-                    "backend": {"type": "string", "enum": ["vm", "mac"], "default": "vm", "description": "where to crack: 'vm' = Kali VM CPU (default); 'mac' = the Mac host GPU via hashcat's Metal backend (far faster). Capture still happens in the VM; backend='mac' copies the capture out of the VM and cracks it locally. Ask the user which they want"},
+                    "backend": {"type": "string", "enum": ["vm", "mac"], "default": "mac", "description": "where to crack: 'vm' = Kali VM CPU if verified available; 'mac' = the Mac host GPU (default) via hashcat's Metal backend (far faster). Capture still happens in the VM; backend='mac' copies the capture out of the VM and cracks it locally. Ask the user which they want"},
                     "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
                     "capture": {"type": "string", "description": "path to the .cap or .22000 (from wifi_capture); a VM path for backend='vm' (and for 'mac', copied out of the VM unless capture_is_local). Required for start"},
                     "capture_is_local": {"type": "boolean", "default": False, "description": "backend='mac' only: the capture path is already on the Mac, so do not copy it from the VM"},
@@ -1970,11 +2019,11 @@ def register(ctx):
                     "mask_charset": {"type": "string", "description": "custom charset #1 for attack='mask' (used as ?1 in the mask), e.g. '?l?d' for lowercase+digits"},
                     "words": {"type": "array", "items": {"type": "string"}, "description": "extra seed words (owner/company/address/years) added to the essid_seed phase; also accepts a comma/newline string"},
                     "digit_len": {"type": "integer", "minimum": 8, "maximum": 16, "description": "force the auto 'digits' phase to just this length (floored at 8 — WPA2 minimum). Omit to try 8, 9 and 10"},
-                    "phase_order": {"type": "string", "description": "override the auto phase order; tokens: wordlist, rules, essid_seed, digits, phone_th, vendor, lower, loweralnum, mixed9, combinator (e.g. 'wordlist,rules,essid_seed,digits,phone_th,mixed9')"},
-                    "max_runtime": {"type": "integer", "minimum": 0, "default": 0, "description": "max TOTAL seconds; 0 = unlimited (no ceiling). Cancel anytime with action='cancel'"},
-                    "phase_runtime": {"type": "integer", "minimum": 0, "default": 3600, "description": "per-phase cap in seconds (0 = none); keeps a staged/unlimited run progressing"},
+                    "phase_order": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}], "description": "override the auto phase order; tokens: wordlist, rules, essid_seed, digits, phone_th, vendor, lower, loweralnum, mixed9, combinator (e.g. 'wordlist,rules,essid_seed,digits,phone_th,mixed9')"},
+                    "max_runtime": {"type": "integer", "minimum": 0, "default": 1800, "description": "max TOTAL seconds; default 1800 (30 minutes); explicit 0 = unlimited and needs user confirmation. Cancel anytime with action='cancel'"},
+                    "phase_runtime": {"type": "integer", "minimum": 0, "default": 600, "description": "per-phase cap in seconds (0 = none); keeps a staged/unlimited run progressing"},
                     "initial_wait": {"type": "integer", "minimum": 0, "maximum": 120, "default": 15, "description": "seconds to wait in the start call to catch an instant hit before returning 'running'"}},
-                    "required": ["capture"],
+                    "required": [],
                     "additionalProperties": False}},
         handler=lambda args, **kw: wifi_crack(ctx, args, **kw))
     ctx.register_tool(
