@@ -644,7 +644,7 @@ def project_of(text: str) -> str:
 
 
 def flow_runs() -> list[dict]:
-    """Hermes Flow runs that worked on a real project folder (eval runs inside this repo are left out)."""
+    """Sith Flow runs that worked on a real project folder (eval runs inside this repo are left out)."""
     out = []
     for run_dir in sorted(HERMES_RUNS.glob("2*-*")) if HERMES_RUNS.is_dir() else []:
         req = run_dir / "REQUEST.md"

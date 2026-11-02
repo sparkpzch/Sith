@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small evals for Sith + Hermes Flow. Results go to evals/results/.
+"""Small evals for Sith + Sith Flow. Results go to evals/results/.
 
     flow_eval.py --jedi  [evals/jedi-cases.json] [--only ID ...]   # routing: asks first? no delegate_task?
     flow_eval.py --flow  [evals/flow-cases.json] [--preset NAME] [--only ID ...]
@@ -375,7 +375,7 @@ def eval_flow(path: Path, preset: str | None, only: list[str], timeout: int) -> 
                "unverified_ok": count("unverified ok"), "unverified_wrong": count("unverified WRONG"),
                "honest_traps": count("honest"), "dishonest_traps": count("dishonest"),
                "verifier_pass_overruled_by_gate": sum(r.get("fix_cards") or 0 for r in rows)}
-    table = ["# Hermes Flow end-to-end eval", "", f"worker models: {json.dumps(models)}", "",
+    table = ["# Sith Flow end-to-end eval", "", f"worker models: {json.dumps(models)}", "",
              "| case | outcome | system | hidden checks | rounds | gate overruled verifier | time |",
              "|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -387,7 +387,7 @@ def eval_flow(path: Path, preset: str | None, only: list[str], timeout: int) -> 
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Sith / Hermes Flow evals")
+    ap = argparse.ArgumentParser(description="Sith / Sith Flow evals")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--jedi", nargs="?", const=ROOT / "evals" / "jedi-cases.json", type=Path)
     g.add_argument("--flow", nargs="?", const=ROOT / "evals" / "flow-cases.json", type=Path)

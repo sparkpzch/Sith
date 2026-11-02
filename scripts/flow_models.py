@@ -1,4 +1,4 @@
-"""Model routing for Hermes Flow: one-command switching between local and API backends.
+"""Model routing for Sith Flow: one-command switching between local and API backends.
 
 config/models.env holds presets and ROLE_* -> preset; config/secrets.env (0600, never in
 git or chat) holds API keys. Applying a change rewrites ROLE_* lines and re-runs the setup

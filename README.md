@@ -1,10 +1,41 @@
-# Hermes Flow + Sith
+# Sith Flow + Sith
+
+## Sith Flow — workflow ใหม่
+
+ใช้ `sith-flow` สำหรับแผนแบบมีโครงสร้างและ artifact workflows; `hflow flow` เป็น alias
+ที่รับ arguments เดียวกัน ส่วน `hflow --pipeline/--status/--follow` ยังคงรองรับ Kanban runs เดิม
+รายละเอียดด้านล่างหัวข้อ 1–8 อธิบายระบบเดิม ไม่ใช่ routing เริ่มต้นของ Sith Flow ใหม่
+
+- บทบาท Router / Planner / Worker / Reviewer / Reporter เลือกเท่าที่จำเป็น
+- อ่านโมเดลหลักและ provider จาก Hermes ทุกงานใหม่; catalog cache มีอายุ 5 นาทีและ refresh ได้
+- เมนู `clarify` จริงสำหรับโหมดและยืนยันแผน; cancel/timeout ไม่เริ่มงาน
+- แผนระบุข้อมูลที่จะส่ง โมเดลต่อบทบาท dependency และงบ; เปลี่ยนแผนแล้วต้องยืนยันใหม่
+- checkpoint, pause/resume/cancel, จำกัด concurrency ต่อ provider, retry/repair แบบมีขอบเขต
+- ผล pass/fail/unverified/blocked/canceled/budget_exhausted พร้อมหลักฐานผูกกับ hash ของ artifact
+
+ติดตั้งชื่อคำสั่งและ plugin ด้วย `scripts/setup-sith.sh --keep-model` ตามขั้นตอนเดิม
+อ่าน [คู่มือและข้อจำกัด](docs/sith-flow.md) และ [สถานะตาม TODO](docs/sith-flow-acceptance.md)
+ก่อนใช้ ตัวรัน artifact ไม่มีสิทธิ์เรียกเครื่องมือ; งานโค้ดใช้ code_run.py และ audit จริงใช้ Aunda
+การเรียกโมเดลจริงกับ automation ตามเวลาต้องได้รับสิทธิ์ตามงาน ไม่เปิดจากการติดตั้ง
+
+```sh
+sith-flow discover                 # ไม่เรียก inference
+sith-flow discover --refresh
+sith-flow plan docs/examples/flow-investigation.json
+sith-flow show runs/sith-flow/<task-id>
+sith-flow approve runs/sith-flow/<task-id> <plan-hash>  # ผู้ใช้ยืนยันแผนที่แสดง
+sith-flow run runs/sith-flow/<task-id>                 # อาจใช้ quota/เงิน
+sith-flow pause runs/sith-flow/<task-id>
+sith-flow resume runs/sith-flow/<task-id>
+sith-flow cancel runs/sith-flow/<task-id>
+```
+
 
 **Sith** = profile หลัก (default จากทุกโฟลเดอร์) — เลขาผู้ช่วยอัจฉริยะที่คุณคุยด้วย
 **โมเดลหลัก:** Tenixe: Nemotron 3 Ultra (`nemotron-3-ultra`)
 
 **code_run** = harness เขียนโค้ดของ Sith แบบ Claude Code / Codex ใช้กับโมเดลไหนก็ได้ (Claude, local, API)
-**Hermes Flow** = ทีม 4 role สำหรับงานวิจัย / รายงาน / งานหลายชิ้นที่ไม่ใช่โค้ด
+**Sith Flow** = ทีม 4 role สำหรับงานวิจัย / รายงาน / งานหลายชิ้นที่ไม่ใช่โค้ด
 
 ```
 User ─► Sith (chat) ─┬─ คำถาม / งานสั้น ──────────────► ตอบเอง

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hflow - entry point for the Hermes Flow multi-agent pipeline.
+"""hflow - entry point for the Sith Flow multi-agent pipeline.
 
     User prompt -> [triage] -> direct answer
                             -> 1 Expand -> 2 Execute <-> 3 Verify (review loop) -> 4 Summarize
@@ -45,6 +45,12 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Explicit compatibility namespace: existing invocations keep their Kanban behavior;
+# callers migrate to `sith-flow ...` or use `hflow flow ...` with identical arguments.
+if __name__ == "__main__" and sys.argv[1:2] == ["flow"]:
+    import sith_flow
+    sys.argv.pop(1)
+    raise SystemExit(sith_flow.main())
 import flow_gate  # noqa: E402
 import flow_models  # noqa: E402
 
@@ -863,7 +869,7 @@ def show_status(run_dir: Path | None, runs_dir: Path) -> int:
         print("no runs yet")
         return 1
     run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-    print(f"Hermes Flow · {task_title((run_dir / 'REQUEST.md').read_text(encoding='utf-8'))}")
+    print(f"Sith Flow · {task_title((run_dir / 'REQUEST.md').read_text(encoding='utf-8'))}")
     print(f"  run     {run_dir}")
     gated = "gate" in run  # runs started before the evidence gate existed have none
     if gated:
@@ -1052,7 +1058,7 @@ def eval_triage(path: Path, base_url: str, model: str, api_key: str | None) -> i
 
 # --------------------------------------------------------------------------- main
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Hermes Flow: triage -> expand -> execute -> verify -> summarize")
+    ap = argparse.ArgumentParser(description="Sith Flow: triage -> expand -> execute -> verify -> summarize")
     ap.add_argument("prompt", nargs="?", help="user request (or use --prompt-file)")
     ap.add_argument("--prompt-file", type=Path)
     mode = ap.add_mutually_exclusive_group()
@@ -1114,7 +1120,7 @@ def main() -> int:
         return 0
     if args.follow:
         run = json.loads((args.follow / "run.json").read_text(encoding="utf-8"))
-        print(f"Hermes Flow · {task_title((args.follow / 'REQUEST.md').read_text(encoding='utf-8'))}")
+        print(f"Sith Flow · {task_title((args.follow / 'REQUEST.md').read_text(encoding='utf-8'))}")
         print(f"  run     {args.follow}", flush=True)
         return wait_for(run, args.poll, args.wait_timeout)
     if args.mode or args.set:
@@ -1149,7 +1155,7 @@ def main() -> int:
             print("live view opened in a new Terminal window\n" if opened
                   else f"(no window could be opened - in a terminal run: hflow --watch {run_dir})\n")
             return show_status(run_dir, args.runs_dir)
-        print(f"Hermes Flow · {task_title((run_dir / 'REQUEST.md').read_text(encoding='utf-8'))}")
+        print(f"Sith Flow · {task_title((run_dir / 'REQUEST.md').read_text(encoding='utf-8'))}")
         print(f"  run     {run_dir}", flush=True)
         try:
             return wait_for(json.loads((run_dir / "run.json").read_text(encoding="utf-8")),
@@ -1196,7 +1202,7 @@ def main() -> int:
     if route["route"] == "direct":
         os.execvp("hermes", ["hermes", "chat", "-q", prompt, "--oneshot"])
 
-    print(f"Hermes Flow · {task_title(prompt)}", flush=True)
+    print(f"Sith Flow · {task_title(prompt)}", flush=True)
     if DRY_RUN:  # evals of Sith's routing: record the dispatch, start nothing
         log = Path(os.environ.get("HFLOW_DRY_RUN_LOG", DEFAULT_RUNS_DIR / ".dry-run.jsonl"))
         with log.open("a", encoding="utf-8") as fh:

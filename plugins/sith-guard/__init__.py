@@ -62,6 +62,10 @@ _wifi_spec = importlib.util.spec_from_file_location("sith_wifi_interview", Path(
 wifi_form = importlib.util.module_from_spec(_wifi_spec)
 _wifi_spec.loader.exec_module(wifi_form)
 
+_flow_spec = importlib.util.spec_from_file_location("sith_flow_ui", Path(__file__).with_name("flow_ui.py"))
+flow_ui = importlib.util.module_from_spec(_flow_spec)
+_flow_spec.loader.exec_module(flow_ui)
+
 HFLOW = "~/Downloads/_Work/Sith/scripts/hflow.py"
 CODE_RUN = "~/Downloads/_Work/Sith/scripts/code_run.py"
 CLAUDE_RUN = CODE_RUN            # claude_run.py is the old name of the same harness
@@ -987,13 +991,13 @@ def on_pre_llm_call(**kw):
     history = " ".join(str(m.get("content", "")) for m in (kw.get("conversation_history") or [])[-6:]
                        if isinstance(m, dict) and m.get("role") == "user")
     team = TEAM_WORK.search(msg) or (len(msg) < 40 and TEAM_WORK.search(history))
-    if choice == "local" and team:
+    if team:
         return {"context": (
-            "[sith-guard] The user chose LOCAL and this is team / research / report work → Hermes Flow. Do not "
-            "ask (a)/(b) again and do not call clarify. Your next tool calls are terminal commands: "
-            f"`{HFLOW} --check-local`, then (background=true, notify_on_complete=true) "
-            f"`{HFLOW} --pipeline --wait --prompt-file - <<'BRIEF' ... BRIEF` with the full brief. "
-            "Reply only after hflow printed its `run <dir>` line.")}
+            "[sith-guard] Team/research/report work uses Sith Flow. Read the hermes-flow skill and use "
+            "sith_flow discovery and planning tools. Ask model mode through the exact native clarify menu, "
+            "show the structured plan, and submit its confirmation menu before run. Do not ask the legacy "
+            "local/Claude question or dispatch the legacy hflow pipeline automatically. Coding stays in "
+            "code_run.py and live audit stays in the scoped Aunda workflow.")}
     if choice in ("local", "api", "claude"):
         model = {"local": "local", "api": "api"}.get(choice, "<haiku|sonnet|opus>")
         who = {"local": "LOCAL (the home model, free)", "api": "API (paid per token — say so once)",
@@ -1014,6 +1018,9 @@ def on_pre_llm_call(**kw):
 
 def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
     st, args = _st(_sid(kw)), args or {}
+    flow_block = flow_ui.before(tool_name, args)
+    if flow_block:
+        return flow_block
     wifi_block = _wifi_before(st, tool_name, args)
     if wifi_block:
         return wifi_block
@@ -1043,6 +1050,8 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
         if why:
             return {"action": "block", "message": f"[sith-guard] Not readable: {why}. Do not try another way."}
     if tool_name == "clarify":
+        if flow_ui.pending(args, kw):
+            return None  # exact pending Flow menu; supports conditional questions
         if st["choice"]:
             return {"action": "block", "message": (
                 f"[sith-guard] The user already chose {st['choice']} — do not ask. Run the dispatch "
@@ -1107,6 +1116,15 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
 
 def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str = "", **kw):
     st = _st(_sid(kw))
+    if tool_name == "clarify" and flow_ui.receive(args, result, kw):
+        return
+    if tool_name == "sith_flow":
+        try:
+            if json.loads(result).get("status") == "dispatched":
+                st["dispatched"] = True
+        except (TypeError, ValueError):
+            pass
+        return
     if tool_name == "wifi_scan" and not _wifi_data(result).get("error"):
         st["wifi_active"] = True
         st["wifi_ui_done"] = []
@@ -1317,6 +1335,7 @@ def on_transform_llm_output(response_text: str = "", **kw):
 
 
 def register(ctx):
+    flow_ui.register(ctx)
     ctx.register_hook("pre_llm_call", on_pre_llm_call)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
     ctx.register_hook("post_tool_call", on_post_tool_call)

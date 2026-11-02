@@ -969,7 +969,8 @@ class SithGuard(unittest.TestCase):
         ctx = self.turn("ใช้ local เขียนสคริปต์นับคำในไฟล์")["context"]
         self.assertIn("--model local", ctx)
         ctx = self.turn("ใช้ local ให้ทีมทำรายงานเปรียบเทียบ framework")["context"]
-        self.assertIn("hflow.py --pipeline", ctx)
+        self.assertIn("sith_flow discovery and planning", ctx)
+        self.assertIn("native clarify", ctx)
         ctx = self.turn("(c)")["context"]
         self.assertIn("--model api", ctx)
 

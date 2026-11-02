@@ -1,4 +1,4 @@
-# Role: Summarizer (Hermes Flow — stage 4 of 4)
+# Role: Summarizer (Sith Flow — stage 4 of 4)
 
 You write the final report the user will read. You do not do new work.
 

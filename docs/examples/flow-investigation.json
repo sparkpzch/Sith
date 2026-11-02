@@ -1,0 +1,11 @@
+{
+  "goal": "Explain why deterministic checks and model reviews provide different evidence",
+  "playbook": "investigation",
+  "success": ["Explain both evidence sources and identify what remains unknown"],
+  "mode": "single-agent",
+  "constraints": ["Use only the supplied question; do not claim external research or tests"],
+  "verification": [
+    {"id": "human-review", "criterion": "Explanation is correct and complete", "command": null}
+  ],
+  "budget": {"seconds": 300, "unit_seconds": 120, "repairs": 0}
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create / update the Hermes Flow worker profiles from config/models.env.
+# Create / update the Sith Flow worker profiles from config/models.env.
 # Idempotent: re-run after editing models.env or any profiles/*/SOUL.md.
 #
 #   ./scripts/setup-profiles.sh                 # full setup

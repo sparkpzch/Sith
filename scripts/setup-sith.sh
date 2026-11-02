@@ -22,6 +22,8 @@ require_home_root
 mkdir -p "$HOME/.local/bin"
 printf '#!/bin/sh\nexec python3 "%s/scripts/hflow.py" "$@"\n' "$ROOT" > "$HOME/.local/bin/hflow"
 chmod 755 "$HOME/.local/bin/hflow"
+printf '#!/bin/sh\nexec python3 "%s/scripts/sith_flow.py" "$@"\n' "$ROOT" > "$HOME/.local/bin/sith-flow"
+chmod 755 "$HOME/.local/bin/sith-flow"
 
 stamp="$(date +%Y%m%d%H%M%S)"
 [[ -f "$HERMES_HOME/SOUL.md" ]] && cp "$HERMES_HOME/SOUL.md" "$HERMES_HOME/SOUL.md.bak-sith-$stamp"
@@ -50,10 +52,11 @@ echo "✓ delegate_task disabled for Sith (software work: code_run.py or hflow)"
 # Code-level guard rails (no claimed-but-not-run dispatch, no clarify loops). Copied, not
 # linked: Hermes plugins run in-process, so the installed copy changes only through here.
 mkdir -p "$HERMES_HOME/plugins/sith-guard"
-install -m 0644 "$ROOT/plugins/sith-guard/plugin.yaml" "$ROOT/plugins/sith-guard/__init__.py" "$ROOT/plugins/sith-guard/wifi_interview.py" \
+install -m 0644 "$ROOT/plugins/sith-guard/plugin.yaml" "$ROOT/plugins/sith-guard/__init__.py" "$ROOT/plugins/sith-guard/wifi_interview.py" "$ROOT/plugins/sith-guard/flow_ui.py" \
   "$HERMES_HOME/plugins/sith-guard/"
 hermes plugins disable jedi-guard >/dev/null 2>&1 || true
 hermes plugins enable sith-guard >/dev/null
+hermes tools enable sith_flow >/dev/null
 echo "✓ sith-guard plugin installed + enabled"
 
 # Aunda — authorized pentest in a Kali-based Docker container (per-command approval on the

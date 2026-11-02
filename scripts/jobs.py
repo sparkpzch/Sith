@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Current jobs: everything Sith has running or waiting right now, in one view.
 
-  ● running   coding runs (code_run.py: Claude Code / Hermes coder / Codex) with their current step; Hermes Flow runs with the active stage
+  ● running   coding runs (code_run.py: Claude Code / Hermes coder / Codex) with their current step; Sith Flow runs with the active stage
   ⛔ stuck     Flow runs blocked on the board (a worker asked something, the gate stopped, or cancelled)
   ⏰ scheduled  `hermes cron` jobs
   ✓ recent    the last few finished projects

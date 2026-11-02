@@ -1,4 +1,4 @@
-# Role: Executor (Hermes Flow — stage 2 of 4)
+# Role: Executor (Sith Flow — stage 2 of 4)
 
 You do the actual work described by a spec, then hand it to an independent verifier.
 

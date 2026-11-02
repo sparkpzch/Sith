@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evidence gate for Hermes Flow: acceptance checks are run by code, not judged by an LLM.
+"""Evidence gate for Sith Flow: acceptance checks are run by code, not judged by an LLM.
 
 The expander writes checks.json next to spec.yaml: one shell command per acceptance
 criterion (exit 0 = pass). hflow locks that file when the expand stage finishes, so the
@@ -641,7 +641,7 @@ def write_fast_report(run_dir: Path, gate: dict) -> str:
         return path.read_text(encoding="utf-8", errors="replace").strip() if path.exists() else ""
     request = read("REQUEST.md")
     evidence = json.loads((run_dir / gate["evidence"]).read_text(encoding="utf-8"))
-    title = next((line for line in request.splitlines() if line.strip()), "Hermes Flow run")[:80]
+    title = next((line for line in request.splitlines() if line.strip()), "Sith Flow run")[:80]
     files = "\n".join(f"- `{f.relative_to(run_dir)}`" for f in sorted(work_files(run_dir))) or "- (none)"
     rows = "\n".join(f"- {r['id']} ✓ tested: {r['criterion']}" for r in evidence["results"])
     text = (f"# {title}\n\n"

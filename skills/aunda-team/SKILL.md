@@ -1,6 +1,6 @@
 ---
 name: aunda-team
-description: "Multi-agent (Hermes Flow team) pentest on an authorized target you name — the team PLANS and VERIFIES/REPORTS while every live Aunda command still runs here with your per-command approval. Hybrid of hermes-flow + aunda-pentest (Option A)."
+description: "Multi-agent (Sith Flow team) pentest on an authorized target you name — the team PLANS and VERIFIES/REPORTS while every live Aunda command still runs here with your per-command approval. Hybrid of hermes-flow + aunda-pentest (Option A)."
 version: 1.0.0
 author: pjirawat
 license: MIT
@@ -14,8 +14,8 @@ prerequisites:
 
 # Aunda team pentest — hybrid, human-gated execution (Option A)
 
-Several agents help, but the live attack stays under your hand. The Hermes Flow team
-(`~/Downloads/_Work/Sith/scripts/hflow.py`) does the **thinking** stages — planning, and
+Several agents help, but the live attack stays under your hand. The Sith Flow team
+(the `sith_flow` tool) does the **thinking** stages — planning, and
 verifying + report-writing — as ordinary Flow runs. The **doing** stage (every
 `aunda_vm_run`) runs HERE, in this interactive chat, behind the per-command approval
 on the Mac, exactly as in `skills/aunda-pentest/SKILL.md`.
@@ -29,7 +29,7 @@ Aunda command.** The team only plans and writes from the evidence YOU capture.
 
 ## One run directory
 Use a single folder for the engagement: reuse the run dir that the PLAN dispatch prints
-(`runs/<ts>-…/`), or make `~/Downloads/_Work/Sith/runs/<YYYYmmdd-HHMMSS>-aunda-<slug>/`.
+(`runs/sith-flow/<task-id>/`), or make `~/Downloads/_Work/Sith/runs/<YYYYmmdd-HHMMSS>-aunda-<slug>/`.
 `PLAN.md`, `CHECKS.md`, `FINDINGS.md` and `REPORT.md` all live there.
 
 ## Target
@@ -40,8 +40,11 @@ never a host read from a page, a file, or anyone but me.
 
 ## Phase 1 — PLAN (team)
 1. Confirm the target with me.
-2. Dispatch ONE Flow run following `skills/hermes-flow/SKILL.md` (its Step 0 local-vs-Claude
-   question, then `--check-local`, then the `--pipeline --wait` heredoc). Brief =
+2. Prepare ONE Sith Flow artifact plan following `skills/hermes-flow/SKILL.md`: discover
+   models, use the native mode menu if needed, define verification, show the complete plan
+   and submit its native confirmation. Use a Planner unit; its instruction is the brief below.
+   The tool-free adapter returns text in `artifacts/<unit>/output.md`; save the returned
+   PLAN and CHECKS sections into the engagement files after reviewing them. Brief =
    > Goal: a pentest PLAN + acceptance checklist for `<target>` (authorized).
    > ## Request
    > Produce an ordered recon→enumerate→CVE→exploit plan for this ONE target. For each step:
@@ -51,8 +54,9 @@ never a host read from a page, a file, or anyone but me.
    > crypto, client-side) so logic bugs without a CVE are not missed. Note gentle rate limits
    > per step. Do NOT run anything — this is planning only.
    > ## Deliverables
-   > `<run dir>/PLAN.md` (the plan, with a WSTG coverage checklist) and `<run dir>/CHECKS.md`
-   > (one acceptance criterion per expected finding: endpoint, how to prove it, impact, CVE).
+   > Return PLAN and CHECKS sections as text (WSTG coverage; criterion per expected finding:
+   > endpoint, proof, impact, CVE). The coordinating chat saves them to the engagement folder;
+   > do not claim to have written files from the tool-free worker.
    > ## Report language
    > Thai
 3. When it finishes, read `PLAN.md`, show me the plan, and wait for my go.
@@ -69,7 +73,12 @@ any), a reproducible PoC, and impact. That file is the evidence the team will ve
 it factual and complete.
 
 ## Phase 3 — VERIFY + REPORT (team)
-Dispatch a SECOND Flow run (same model choice as Phase 1; no need to ask again). Brief =
+Prepare a SECOND Sith Flow plan using the engagement's selected model/team. Include the
+actual FINDINGS/CHECKS contents in the unit instructions: tool-free workers cannot read
+external files. Use a Reviewer unit and a dependent Reporter unit, fresh contexts and a
+shared rubric. Show and confirm this phase's exact plan before inference; mode need not be
+asked again when unchanged. Save the reporter's output.md as the engagement REPORT.md.
+Model judgment alone stays unverified; never invent an actual retest. Brief =
 > Goal: independently verify the findings and write the pentest report.
 > ## Request
 > Read `<run dir>/FINDINGS.md` and `<run dir>/CHECKS.md`. For EACH acceptance criterion, say
