@@ -138,6 +138,17 @@ def _ssh_key(ctx):
     return os.path.expanduser(raw)
 
 
+def _runs_on(ctx, where="vm"):
+    """A human 'which machine ran this' badge for tool results — the VM-vs-macOS UI indicator.
+    where='mac' => the Mac host (GPU/offline); anything else => the Kali VM in Parallels."""
+    if where == "mac":
+        return "💻 Mac host (macOS)"
+    try:
+        return f"🐧 Kali VM (Parallels: {_vm_name(ctx)})"
+    except Exception:
+        return "🐧 Kali VM (Parallels)"
+
+
 def _ssh_base(ctx):
     return ["ssh", "-i", _ssh_key(ctx),
             "-o", "BatchMode=yes",               # fail fast if the key is not authorized (never prompt)
@@ -513,7 +524,8 @@ def run_command(ctx, args, session_id="", **kwargs):
         proc = _ssh_exec(ctx, command, timeout + 30)
         record = {"run_id": run_id, "session_id": session_id, "target": target,
                   "target_info": tinfo, "command": command, "approval": mode, "scope": scope_msg,
-                  "backend": "parallels", "vm": vm, "returncode": proc.returncode,
+                  "backend": "parallels", "runs_on": _runs_on(ctx, "vm"), "vm": vm,
+                  "returncode": proc.returncode,
                   "stdout": proc.stdout, "stderr": proc.stderr[-4000:], "ts": time.time()}
         _save_artifact(ctx, session_id, record)
         _audit(ctx, {"ts": record["ts"], "run_id": run_id, "session": session_id,
@@ -645,7 +657,7 @@ def wifi_scan(ctx, args, session_id="", **kwargs):
                             "in_scope": in_scope})
         _audit(ctx, {"ts": time.time(), "run_id": run_id, "session_id": session_id, "event": "wifi_scan",
                      "count": len(options)})
-        return json.dumps({"run_id": run_id, "count": len(options), "options": options,
+        return json.dumps({"run_id": run_id, "runs_on": _runs_on(ctx, "vm"), "count": len(options), "options": options,
                            "hint": "Show these to the user and let them pick one. On their choice, call "
                                    "wifi_scope(action='add', target=<essid or bssid>) — which asks them to "
                                    "confirm authorization — then wifi_capture with that bssid. A '(hidden)' "
@@ -943,6 +955,7 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
             hash_ok = p.get("HASH22000") == "yes"
             pmkid = p.get("PMKID") == "yes"
             record = {"run_id": run_id, "session_id": session_id, "event": "wifi_capture", "approval": mode,
+                      "runs_on": _runs_on(ctx, "vm"),
                       "method": "pmkid", "bssid": bssid, "essid": essid, "channel": chan, "deauth": False,
                       "backend": "parallels", "vm": _vm_name(ctx),
                       "pmkid_captured": pmkid, "handshake_captured": False, "hash22000_ready": hash_ok,
@@ -970,6 +983,7 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         injection = parsed.get("INJECTION")      # ok|fail|None (only tested when deauth=on)
         power_save = parsed.get("POWERSAVE")      # on|off after we tried to disable it
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_capture", "approval": mode,
+                  "runs_on": _runs_on(ctx, "vm"),
                   "bssid": bssid, "essid": essid, "channel": parsed.get("CH") or chan, "deauth": deauth,
                   "backend": "parallels", "vm": _vm_name(ctx), "monitor_iface": parsed.get("MON"),
                   "bssid_seen_on_air": None if seen is None else seen == "yes", "observed_essid": observed_essid,
@@ -1637,7 +1651,8 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_crack", "capture": cap,
                   "attack": attack, "phases": [n for n, _ in plan], "wordlist": wordlist,
                   "max_runtime": max_runtime or "unlimited", "phase_runtime": phase_runtime or "none",
-                  "backend": backend, "device": "Mac GPU" if backend == "mac" else "Kali VM (CPU)",
+                  "backend": backend, "runs_on": _runs_on(ctx, "mac" if backend == "mac" else "vm"),
+                  "device": "Mac GPU" if backend == "mac" else "Kali VM (CPU)",
                   "jobdir": jobdir, "state": state, "phase": fields.get("PHASE") or None,
                   "cracked": bool(keys), "keys": keys, "ts": time.time()}
         if state == "NOHASH":
@@ -1740,7 +1755,8 @@ def wifi_locate(ctx, args, session_id="", **kwargs):
             return json.dumps({"error": f"WiGLE lookup error: {ne}", "run_id": run_id})
         results = [r for r in (data.get("results") or []) if r.get("trilat") is not None]
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_locate", "bssid": bssid,
-                  "source": "wigle", "found": bool(results), "ts": time.time()}
+                  "runs_on": "💻 Mac host → WiGLE API", "source": "wigle", "found": bool(results),
+                  "ts": time.time()}
         if results:
             r = results[0]
             lat, lon = r.get("trilat"), r.get("trilong")

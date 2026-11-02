@@ -369,6 +369,14 @@ class WifiLocateGate(unittest.TestCase):
         self.assertIn("BSSID", res.get("error", ""))
 
 
+class RunsOnBadge(unittest.TestCase):
+    def test_badge_distinguishes_vm_and_mac(self):
+        self.assertIn("Mac", ap._runs_on(None, "mac"))
+        vm = ap._runs_on(None, "vm")
+        self.assertIn("VM", vm)
+        self.assertIn("Kali", vm)
+
+
 class VmIpDiscovery(unittest.TestCase):
     """The VM IP is DHCP — it must be auto-discovered from Parallels, never hardcoded."""
     class Ctx:
