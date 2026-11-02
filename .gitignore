@@ -5,6 +5,8 @@ config/.hosts.json
 # runtime output / state
 runs/
 logs/
+bench/
+evals/results/
 
 # wifi runtime artifacts (captures, converted hashes, local wordlists)
 captures/

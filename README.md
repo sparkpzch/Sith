@@ -226,7 +226,8 @@ hflow --eval-triage evals/triage-cases.json       # ล่าสุด: 20/20, c
 python3 scripts/flow_eval.py --jedi               # Sith ถามก่อนไหม / ใช้ wrapper / ไม่ใช้ delegate_task (dry run)
 python3 scripts/flow_eval.py --flow --preset JEDI # งานจริง + hidden checks ที่ทีมไม่เห็น → นับ FALSE PASS
 ```
-ผลอยู่ที่ `evals/results/`. `--preset` สลับ worker ชั่วคราวแล้วคืนค่าเดิม (ไม่ระบุ = ใช้ตามที่ตั้งไว้)
+ผลอยู่ที่ `evals/results/` (เก็บเฉพาะเครื่อง ไม่เข้า Git; ผลเก่าที่เคย commit ดูได้จาก Git history).
+`--preset` สลับ worker ชั่วคราวแล้วคืนค่าเดิม (ไม่ระบุ = ใช้ตามที่ตั้งไว้)
 
 ## 7. วัดความเร็ว provider (`hflow --bench`)
 
@@ -241,7 +242,7 @@ hflow --bench JEDI --bench-runs 3   # โมเดลที่ Sith ใช้อ
 | gen t/s | ความเร็วสร้างคำตอบ |
 | pp t/s | ความเร็วอ่าน prompt — local ได้ค่าจริงจาก llama-server, API เป็นค่าประมาณขั้นต่ำ (`≥`, รวม network) |
 
-ผลบันทึกที่ `bench/<เวลา>.json` ไว้เทียบย้อนหลัง · status bar ของ Hermes (`↑ 24 t/s`) แสดงความเร็วเฉพาะ turn ล่าสุดเท่านั้น
+ผลบันทึกที่ `bench/<เวลา>.json` ไว้เทียบย้อนหลังในเครื่อง (ไม่เข้า Git) · status bar ของ Hermes (`↑ 24 t/s`) แสดงความเร็วเฉพาะ turn ล่าสุดเท่านั้น
 
 ## 8. วาง API key ในแชต (เฉพาะตอน Sith ใช้ local model)
 
