@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""code_run — Jedi's coding harness: one workflow, any coding engine / model.
+"""code_run — Sith's coding harness: one workflow, any coding engine / model.
 
-Jedi is the manager; an engine (Claude Code, Hermes coder, Codex) is the engineer. Like Claude Code
+Sith is the manager; an engine (Claude Code, Hermes coder, Codex) is the engineer. Like Claude Code
 or Codex themselves, a task goes explore → (plan) → edit → test → review → report, but the parts
 that must not depend on the model's honesty are done here, by code:
 
@@ -16,7 +16,7 @@ that must not depend on the model's honesty are done here, by code:
   5 regression  tests that passed before and fail now → FAIL
   6 review      on PASS: a different model reviews the diff read-only (CODE_REVIEWER); blocker /
                 major findings → REVIEW_CHANGES, fixed in the next run (not on the last run)
-  7 verdict     JSON for Jedi, rounds capped (3 per task), same failure twice → stop
+  7 verdict     JSON for Sith, rounds capped (3 per task), same failure twice → stop
 
     code_run.py --workdir DIR --model sonnet --check "python3 -m pytest -q" <<'BRIEF'
     <task brief>
@@ -29,11 +29,11 @@ that must not depend on the model's honesty are done here, by code:
     code_run.py --undo [N|folder]              put the files back as they were before the last run
 
 Projects (like `claude --resume`): `--sessions` lists every project folder an engine or the Flow team
-worked on (● = running now; `--open` = in a Terminal window, for Jedi), `--show [N|folder]` shows one,
+worked on (● = running now; `--open` = in a Terminal window, for Sith), `--show [N|folder]` shows one,
 `--resume N|folder|id` continues it. Switching engine on a folder keeps its locked checks and round
 count (the new engine starts its own session). Stop: `--cancel [N|folder]` → CANCELLED (not counted).
 
-Progress: the engine's steps stream to runs/claude/live.log; from a non-terminal (Jedi) a Terminal
+Progress: the engine's steps stream to runs/claude/live.log; from a non-terminal (Sith) a Terminal
 window follows it (`--no-watch` / HFLOW_NO_WATCH=1 = off).
 
 Prints one JSON object. verdict: PASS | FAIL | REVIEW_CHANGES | UNVERIFIED (no checks) | PLAN_READY |
@@ -432,7 +432,7 @@ class Progress:
 
 
 def open_window(title: str, script: Path, *argv: str) -> bool:
-    """Open a Terminal window on this Mac running `code_run.py <argv>` (from Jedi, which has no terminal)."""
+    """Open a Terminal window on this Mac running `code_run.py <argv>` (from Sith, which has no terminal)."""
     if sys.platform != "darwin" or not shutil.which("open"):
         return False
     script.parent.mkdir(parents=True, exist_ok=True)
@@ -495,7 +495,7 @@ def watch(source: Path, pid: int | None, backlog: int = 40, follow: bool = True)
     if view.tty and view.drawn:
         sys.stdout.write("\r\033[K")
     if follow:
-        print("\n(จบแล้ว — ปิดหน้าต่างนี้ได้ ผลลัพธ์ไปขึ้นที่ Jedi)")
+        print("\n(จบแล้ว — ปิดหน้าต่างนี้ได้ ผลลัพธ์ไปขึ้นที่ Sith)")
     elif view.pending:
         print(f"  … ค้างอยู่ที่: {', '.join(label for label, _ in view.pending.values())}")
     return 0
@@ -778,7 +778,7 @@ def mark(status: str) -> str:
 def list_sessions() -> int:
     rows = all_projects()
     if not rows:
-        print("ยังไม่มีโปรเจกต์ที่ Jedi ส่งให้ Claude Code / ทีม Flow ทำ")
+        print("ยังไม่มีโปรเจกต์ที่ Sith ส่งให้ Claude Code / ทีม Flow ทำ")
         return 1
     print(f"  {'#':>2}  {'โปรเจกต์':<24} {'ล่าสุด':<10} {'สถานะ':<18} {'ทำโดย':<17} {'cost':>6}  งานล่าสุด")
     for i, pr in enumerate(rows, 1):
@@ -843,7 +843,7 @@ def show_session(ref: str | None, rows: list[dict] | None = None) -> int:
               f"<<'BRIEF' … BRIEF   (ต่อ session {sessions[-1][:8]} ให้เอง)\n"
               f"  ย้อนแก้   code_run.py --undo {shlex.quote(pr['name'])}   ·   ดู diff: code_run.py --diff {shlex.quote(pr['name'])}")
     print()
-    if run:   # a person in a terminal follows it live (same view as the window); Jedi gets a snapshot
+    if run:   # a person in a terminal follows it live (same view as the window); Sith gets a snapshot
         live = sys.stdout.isatty()
         if not live:
             print("ขั้นตอนจนถึงตอนนี้ (ยังทำอยู่):")

@@ -1,6 +1,8 @@
 # Hermes Flow + Sith
 
-**Sith** = profile หลัก (default) — เลขาผู้ช่วยอัจฉริยะที่คุณคุยด้วย
+**Sith** = profile หลัก (default จากทุกโฟลเดอร์) — เลขาผู้ช่วยอัจฉริยะที่คุณคุยด้วย
+**โมเดลหลัก:** Tenixe: Nemotron 3 Ultra (`nemotron-3-ultra`)
+
 **code_run** = harness เขียนโค้ดของ Sith แบบ Claude Code / Codex ใช้กับโมเดลไหนก็ได้ (Claude, local, API)
 **Hermes Flow** = ทีม 4 role สำหรับงานวิจัย / รายงาน / งานหลายชิ้นที่ไม่ใช่โค้ด
 
@@ -358,3 +360,15 @@ scripts/aunda-external.sh full            # กลับค่า default
 **ติดตั้ง:** ตั้ง `AUNDA_PARALLELS_VM` / `AUNDA_PARALLELS_SSH` / `AUNDA_PARALLELS_SSH_KEY` ใน `config/aunda.env` แล้ว `./scripts/setup-sith.sh`
 (ใน 💻 Kali VM: เปิด sshd + authorize key `aunda_kali`) · ดูว่าพร้อมไหม: `hermes tools list | grep -E "aunda|wifi"` · Eval: `flow_eval.py --jedi --only pentest-asks-target`
 · tools: `aunda_vm_run` · `aunda_vm_up`/`aunda_vm_down` · `aunda_vm_status` · `wifi_scope`/`wifi_capture`/`wifi_crack` · `aunda_autoapprove` · `cve_lookup` · `aunda_external`
+
+## การรวม Jedi เข้า Sith (2026-11-02)
+
+`hermes` ใช้บ้านหลัก `~/.hermes` และ persona ของ Sith จากทุก working directory โดยไม่ต้อง `cd` เข้า Sith
+ติดตั้งด้วย `./scripts/setup-sith.sh` ซึ่งปิด `jedi-guard`, เปิด `sith-guard` และชี้ skills ไปยัง Sith
+HFlow, code_run, jobs, Obsidian vault และ worker profiles อยู่ในโปรเจกต์นี้ทั้งหมด
+`JEDI`, `ROLE_JEDI`, `--no-jedi` และ `--jedi` เป็นชื่อ config/CLI เดิมที่ยังรองรับเพื่อความเข้ากันได้ หมายถึง Sith
+โมเดลหลักตั้งด้วย `ROLE_JEDI=TENIXE`; ทีม Flow ยังคงเลือกโมเดลแยกตาม `ROLE_*`
+
+ข้อมูล runs/logs/eval results ที่ Sith ยังไม่มีถูกย้ายเข้ามาแล้ว ข้อมูลต้นฉบับ Jedi ทั้งหมด
+รวม Git history และงานที่ยังไม่ได้ commit เก็บไว้ใน `migration/jedi/original.tar.gz` (ไม่เข้า Git)
+พร้อมรายการและ SHA-256 ใน `migration/jedi/manifest.json` โฟลเดอร์ Jedi เดิมถูกนำออกหลังตรวจข้อมูลครบ

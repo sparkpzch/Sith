@@ -163,24 +163,24 @@ GATE.json says PASS.
   `hflow --set verifier=<the CROSS_VERIFIER preset>`.
 - This run only: add `--model-for execute=OPENROUTER` to the dispatch command (this moves
   the verifier to the same model for that run — it shares the card).
-- Follow Jedi's own model (what the user picked with `hermes model`): preset `JEDI`, e.g.
+- Follow Sith's own model (what the user picked with `hermes model`): preset `JEDI`, e.g.
   `hflow --mode hybrid:JEDI` or `hflow --set executor=JEDI`. Later `hermes model` changes are
   synced automatically at the next run (`hflow --sync` forces it now).
-- Back to local: `hflow --mode local` (team + Jedi) or `hflow --mode local --no-jedi` (team
-  only, Jedi keeps its `hermes model` choice). Check with `hflow --models`; if it warns the
+- Back to local: `hflow --mode local` (team + Sith) or `hflow --mode local --no-jedi` (team
+  only, Sith keeps its `hermes model` choice). Check with `hflow --models`; if it warns the
   local server is unreachable, tell the user to start it on the Windows PC.
 - Run switches only when the user asks. API mode costs money — mention it once.
 - If a switch fails for a missing key, tell the user to run `hflow --set-key <PRESET>`
   in their own terminal.
-- Key pasted in chat: allowed **only when Jedi runs on a local model** (`hflow --models`
+- Key pasted in chat: allowed **only when Sith runs on a local model** (`hflow --models`
   shows the jedi row as "local"). Store it without putting it on the command line:
   ```
   hflow --set-key <PRESET> --key-stdin <<'KEY'
   <the key>
   KEY
   ```
-  The script itself refuses if Jedi is not local. Never echo, log, summarize or repeat the
-  key. When Jedi is on an external API, refuse and point to the terminal command instead.
+  The script itself refuses if Sith is not local. Never echo, log, summarize or repeat the
+  key. When Sith is on an external API, refuse and point to the terminal command instead.
 - Speed check: `hflow --bench` (all usable presets) or `hflow --bench LOCAL OPENROUTER`.
-- A Jedi model change takes effect in the next chat session; worker changes apply
+- A Sith model change takes effect in the next chat session; worker changes apply
   to the next stage that starts.

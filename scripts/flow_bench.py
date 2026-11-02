@@ -29,7 +29,7 @@ from datetime import datetime
 import flow_models as fm
 
 TESTS = {
-    "short": ("Write a 180-word story about a robot secretary named Jedi.", 256),
+    "short": ("Write a 180-word story about a robot secretary named Sith.", 256),
     "long": (" ".join(f"Record {i}: sensor reading {i * 7 % 97} at station {i % 13}, status nominal."
                       for i in range(330)) + "\n\nSummarize the records above in one sentence.", 64),
 }

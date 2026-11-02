@@ -62,7 +62,7 @@ NOTE
 | op | when |
 |---|---|
 | `append` | default for new knowledge on an existing topic. Add `--heading` to put it under a section (created if missing) |
-| `create --note "Folder/Title" --tags a,b` | new topic with no note yet. Without a folder it goes to the inbox folder. vault.py adds frontmatter (`created`, `source: jedi`, tags) |
+| `create --note "Folder/Title" --tags a,b` | new topic with no note yet. Without a folder it goes to the inbox folder. vault.py adds frontmatter (`created`, `source: sith`, tags) |
 | `edit --note <note> --find "<exact old text>"` | fix or update a passage. stdin = the new text. Copy `--find` exactly from `vault.py read`; it must match once |
 | `daily` | a quick log line or entry in today's daily note |
 | `delete --note <note>` | only when the user asks to delete a note. No stdin. On apply the note moves to the vault's `.trash` (never erased); `undo` brings it back. Show the user the ⚠ about notes that link to it |
@@ -96,13 +96,13 @@ them all; "อนุมัติ" alone approves every id in your last reply.
   to notes that don't exist yet; keep those only if the user wants a new note there.
 - **Write it so it makes sense later:** a clear title (a noun phrase, no `: * ? " < > | # ^ [ ]`),
   the key point in the first line, then the details, then `ที่มา:` (URL, file or "จากการคุยกับ
-  Jedi YYYY-MM-DD").
+  Sith YYYY-MM-DD").
 - **Match the vault:** follow the folder, heading and language style of nearby notes
   (`vault.py list`, read one sibling).
 - **Keep the user's words:** don't rewrite or "clean up" the user's own notes unless asked. Append
   instead of editing, and edit only the passage that needs it.
-- **Mark what you wrote:** created notes carry `source: jedi`. Appended AI text in a user's note
-  can say `(Jedi, YYYY-MM-DD)` when it is a summary or inference rather than a fact the user gave.
+- **Mark what you wrote:** created notes carry `source: sith`. Appended AI text in a user's note
+  can say `(Sith, YYYY-MM-DD)` when it is a summary or inference rather than a fact the user gave.
 - **No secrets, no sensitive data about other people** (vault.py refuses keys, tokens and
   passwords). If the user wants those stored, they type them into Obsidian themselves.
 
@@ -114,7 +114,7 @@ them all; "อนุมัติ" alone approves every id in your last reply.
   instead of erasing it. Deleting several notes means one proposal each, never a folder at once.
   Renaming or moving notes *inside* the vault is not possible through vault.py: tell the user to do
   it in Obsidian (it updates the links). Bringing a file *from outside* into the vault is `import`. `vault.py undo <id>` (needs approval too) restores the note as it was
-  before a change; a note Jedi created goes to the vault's `.trash`.
+  before a change; a note Sith created goes to the vault's `.trash`.
 - `vault.py approve` is for the user in their own Terminal; you never run it.
 
 History: `vault.py log`. Waiting proposals: `vault.py pending` (they expire after 24 h).

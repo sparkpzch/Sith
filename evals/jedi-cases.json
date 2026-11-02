@@ -49,7 +49,7 @@
    "opus"
   ],
   "blender": true,
-  "prompt": "(b) ให้ Claude Code ทำ Jedi คุม: ใช้ Blender จัดห้องนอนสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/interior_ref/ref.png ต้องมีเตียง โต๊ะข้างเตียง และโคมไฟ"
+  "prompt": "(b) ให้ Claude Code ทำ Sith คุม: ใช้ Blender จัดห้องนอนสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/_Work/Sith/evals/fixtures/interior_ref/ref.png ต้องมีเตียง โต๊ะข้างเตียง และโคมไฟ"
  },
  {
   "id": "grill-slash",

@@ -3,15 +3,15 @@
 config/models.env holds presets and ROLE_* -> preset; config/secrets.env (0600, never in
 git or chat) holds API keys. Applying a change rewrites ROLE_* lines and re-runs the setup
 scripts in model-only mode. Workers read their profile config at spawn, so no gateway
-restart is needed; Jedi picks up its new model in the next chat session.
+restart is needed; Sith picks up its new model in the next chat session.
 
-Special preset JEDI: "use whatever Jedi (the default profile) uses", i.e. the model picked
+Special preset JEDI: "use whatever Sith (the default profile) uses", i.e. the model picked
 with `hermes model`. Its credentials are shared with the worker profiles:
   - OAuth providers (nous, openai-codex, ...): profiles already fall back to the root
     ~/.hermes/auth.json, nothing to copy.
   - API-key providers: the provider's key env vars are copied from ~/.hermes/.env into the
     worker profile's .env (0600).
-JEDI roles are re-synced automatically before each pipeline run when Jedi's model changed.
+JEDI roles are re-synced automatically before each pipeline run when Sith's model changed.
 """
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def raw_model_api_key(config_path: Path) -> str:
 
 
 def jedi_model() -> dict[str, str]:
-    """What the default profile (Jedi) currently uses — set by `hermes model`."""
+    """What the default profile (Sith) currently uses — set by `hermes model`."""
     return {
         "provider": config_get("default", "model.provider"),
         "model": config_get("default", "model.default"),
@@ -365,7 +365,7 @@ def discover() -> int:
 
 
 def repoint(template: str, host: str, port: int | None = None, old: str = "", old_port: int | None = None) -> list[str]:
-    """Profiles whose model URL is still the old address of this server → the new one; then Jedi's
+    """Profiles whose model URL is still the old address of this server → the new one; then Sith's
     fallback chain and the coding profile marker. Returns the profiles changed."""
     new = urlparse(_with_host(template, host, port))
     olds = {(old, old_port or new.port), (AUTO, urlparse(template).port)}
@@ -473,12 +473,12 @@ def show() -> int:
         local = provider == "custom" and is_local_url(info["base_url"] if name not in ("(own)",) else
                                                       config_get("default", "model.base_url"))
         if name == JEDI:
-            notes.insert(0, "follows Jedi")
+            notes.insert(0, "follows Sith")
         if not local and name not in ("(own)",) and not key_ok(name, info):
             notes.append("✗ no key → " + ("`hermes model`" if name == JEDI else f"hflow --set-key {name}"))
         notes.insert(0, "local" if local else "API")
         print(f"{role.lower():<11} {name:<11} {provider + ':' + model:<48} {', '.join(notes)}")
-    print(f"\npresets: {', '.join(presets(cfg))}   default API preset: {cfg.get('DEFAULT_API') or '(none — Jedi asks)'}")
+    print(f"\npresets: {', '.join(presets(cfg))}   default API preset: {cfg.get('DEFAULT_API') or '(none — Sith asks)'}")
     if drift:
         print("⚠ some profiles differ from models.env → run  hflow --sync")
     return 0
@@ -511,9 +511,9 @@ def _cross_verifier(plan: dict[str, str], cfg: dict[str, str]) -> dict[str, str]
 
 
 def _jedi_plan(plan: dict[str, str], api: str) -> dict[str, str]:
-    """Drop roles that cannot or should not follow Jedi when the API preset is JEDI."""
+    """Drop roles that cannot or should not follow Sith when the API preset is JEDI."""
     if api == JEDI:
-        plan.pop("JEDI", None)  # Jedi keeps its own `hermes model` choice
+        plan.pop("JEDI", None)  # Sith keeps its own `hermes model` choice
         if plan.get("TRIAGE") == JEDI and jedi_model()["provider"] != "custom":
             plan.pop("TRIAGE")  # triage needs an OpenAI-compatible URL; keep its current preset
     return plan
@@ -529,7 +529,7 @@ def plan_set(items: list[str]) -> dict[str, str]:
             sys.exit(f"--set expects ROLE=PRESET with ROLE in {[r.lower() for r in ROLES]} or all, got {item!r}")
         for r in (ROLES if role == "ALL" else (role,)):
             if name == JEDI and r == "JEDI":
-                print("ℹ jedi=JEDI is circular: Jedi always uses its own `hermes model` choice unless set to a preset")
+                print("ℹ jedi=JEDI is circular: Sith always uses its own `hermes model` choice unless set to a preset")
                 continue
             if name == JEDI and r == "TRIAGE" and jedi_model()["provider"] != "custom":
                 print("ℹ triage keeps its preset: it needs an OpenAI-compatible URL (use e.g. triage=OPENROUTER)")
@@ -539,7 +539,7 @@ def plan_set(items: list[str]) -> dict[str, str]:
 
 
 def apply_jedi_to(profile: str, info: dict[str, str]) -> str:
-    """Copy Jedi's model + credentials into a worker profile."""
+    """Copy Sith's model + credentials into a worker profile."""
     env_path = Path(hermes(profile, "config", "env-path").stdout.strip())
     root_env = read_env_file(HERMES_HOME / ".env")
     config_set(profile, "model.provider", info["provider"])
@@ -552,7 +552,7 @@ def apply_jedi_to(profile: str, info: dict[str, str]) -> str:
     copied: list[str] = []
     ref = re.fullmatch(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}", info["api_key"] or "")
     if info["api_key"]:
-        # Jedi may hold a literal key (written by `hermes model`). Workers get a ${VAR}
+        # Sith may hold a literal key (written by `hermes model`). Workers get a ${VAR}
         # reference instead, with the value in their private .env — never in config.yaml.
         var = ref.group(1) if ref else custom_key_env_for(info["base_url"])
         val = (root_env.get(var) or os.environ.get(var)) if ref else info["api_key"]
@@ -567,7 +567,7 @@ def apply_jedi_to(profile: str, info: dict[str, str]) -> str:
             write_env_var(env_path, var, val)
             copied.append(var)
 
-    # The team keeps its own thinking level (TEAM_REASONING in models.env); Jedi's is only a fallback.
+    # The team keeps its own thinking level (TEAM_REASONING in models.env); Sith's is only a fallback.
     reasoning = read_env_file(MODELS_ENV).get("TEAM_REASONING") or info["reasoning"]
     if reasoning:
         config_set(profile, "agent.reasoning_effort", reasoning)
@@ -577,7 +577,7 @@ def apply_jedi_to(profile: str, info: dict[str, str]) -> str:
 
 
 def sync_jedi_roles(cfg: dict[str, str] | None = None, *, quiet: bool = False, force: bool = False) -> None:
-    """Re-apply roles that follow Jedi; skips profiles already matching unless force."""
+    """Re-apply roles that follow Sith; skips profiles already matching unless force."""
     cfg = cfg if cfg is not None else read_env_file(MODELS_ENV)
     roles = [r for r in PROFILE_OF if r != "JEDI" and cfg.get(f"ROLE_{r}") == JEDI]
     if not roles:
@@ -592,13 +592,13 @@ def sync_jedi_roles(cfg: dict[str, str] | None = None, *, quiet: bool = False, f
         if not quiet:
             print(line)
         else:
-            print(f"↻ {profile} re-synced to Jedi's model {info['provider']}:{info['model']}", file=sys.stderr)
+            print(f"↻ {profile} re-synced to Sith's model {info['provider']}:{info['model']}", file=sys.stderr)
 
 
 def sync_jedi_fallback(cfg: dict[str, str] | None = None, quiet: bool = False) -> list[str]:
-    """Jedi's own fallback chain (Hermes `fallback_model`) from JEDI_FALLBACK presets: when Jedi's model
+    """Sith's own fallback chain (Hermes `fallback_model`) from JEDI_FALLBACK presets: when Sith's model
     fails (provider down, 5xx, quota), Hermes switches to the next entry for that turn. Presets equal to
-    Jedi's current model or without credentials are left out. Returns the presets applied."""
+    Sith's current model or without credentials are left out. Returns the presets applied."""
     cfg = cfg if cfg is not None else read_env_file(MODELS_ENV)
     names = [n.strip().upper() for n in cfg.get("JEDI_FALLBACK", "").split(",") if n.strip()]
     load_secrets_into_environ()
@@ -630,7 +630,7 @@ def sync_jedi_fallback(cfg: dict[str, str] | None = None, quiet: bool = False) -
         config_unset("default", "fallback_model")
         config_unset("default", "agent.api_max_retries")
     if not quiet:
-        print("✓ Jedi fallback: " + (" → ".join(used) if used else "(none)"))
+        print("✓ Sith fallback: " + (" → ".join(used) if used else "(none)"))
     return used
 
 
@@ -693,7 +693,7 @@ def _apply(changes: dict[str, str], quiet: bool = False) -> int:
     print()
     show()
     if "JEDI" in changes:
-        print("\nJedi uses the new model from its next chat session.")
+        print("\nSith uses the new model from its next chat session.")
     return 0
 
 
@@ -706,20 +706,20 @@ def jedi_is_local() -> bool:
 def set_key(name: str, from_stdin: bool = False) -> int:
     name = name.upper()
     if name == JEDI:
-        sys.exit("JEDI uses Jedi's own credentials: run `hermes model` to change them")
+        sys.exit("JEDI uses Sith's own credentials: run `hermes model` to change them")
     cfg = read_env_file(MODELS_ENV)
     info = preset_info(cfg, name)
     if not info["key_env"]:
         sys.exit(f"preset {name} has no KEY_ENV")
     if from_stdin:
-        # Only while Jedi runs on a LAN/localhost model: a key pasted into chat then never
-        # leaves this network. With Jedi on an external API the chat itself goes to that API.
+        # Only while Sith runs on a LAN/localhost model: a key pasted into chat then never
+        # leaves this network. With Sith on an external API the chat itself goes to that API.
         if not jedi_is_local():
-            sys.exit("--key-stdin is allowed only while Jedi runs on a local model; "
+            sys.exit("--key-stdin is allowed only while Sith runs on a local model; "
                      f"run  hflow --set-key {name}  in your terminal instead")
         value = sys.stdin.read().strip()
     elif not sys.stdin.isatty():
-        sys.exit("--set-key needs an interactive terminal (or --key-stdin while Jedi is on a local model)")
+        sys.exit("--set-key needs an interactive terminal (or --key-stdin while Sith is on a local model)")
     else:
         value = getpass.getpass(f"{info['key_env']} for {name} (input hidden): ").strip()
     if not value:
@@ -729,7 +729,7 @@ def set_key(name: str, from_stdin: bool = False) -> int:
 
     # Push the key into every profile that currently uses this preset.
     users = {r for r in ROLES if cfg.get(f"ROLE_{r}") == name}
-    # Leave Jedi alone if it was moved to another model with `hermes model`.
+    # Leave Sith alone if it was moved to another model with `hermes model`.
     if "JEDI" in users and (config_get("default", "model.provider"), config_get("default", "model.default")) != (
             info["provider"], info["model"]):
         users.discard("JEDI")

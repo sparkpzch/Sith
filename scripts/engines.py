@@ -172,7 +172,7 @@ def preflight(engine: Engine, quick: bool = False) -> tuple[str, str]:
     info = engine.info
     if engine.preset == flow_models.JEDI:
         if not flow_models.jedi_credentials_ok(info):
-            return "NO_KEY", "Jedi's own model has no usable credentials"
+            return "NO_KEY", "Sith's own model has no usable credentials"
     elif not flow_models.key_ok(engine.preset, info) or (info.get("key_env") and info.get("provider") != "custom"
                                                          and not _key(info)):
         return "NO_KEY", f"no API key for {engine.preset} (`hflow --set-key {engine.preset}` in a terminal)"

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Current jobs: everything Jedi has running or waiting right now, in one view.
+"""Current jobs: everything Sith has running or waiting right now, in one view.
 
   ● running   coding runs (code_run.py: Claude Code / Hermes coder / Codex) with their current step; Hermes Flow runs with the active stage
   ⛔ stuck     Flow runs blocked on the board (a worker asked something, the gate stopped, or cancelled)
   ⏰ scheduled  `hermes cron` jobs
   ✓ recent    the last few finished projects
 
-    jobs.py            print once (Jedi uses this)
+    jobs.py            print once (Sith uses this)
     jobs.py --live     redraw every few seconds until Ctrl+C (what the window runs)
     jobs.py --open     also open --live in a Terminal window on this Mac
 """
@@ -176,7 +176,7 @@ def main() -> int:
     if args.open:
         script = cr.STATE_DIR / "jobs.command"
         script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text(f"#!/bin/zsh\nprintf '\\e]0;Jedi — jobs\\a'\nexec {sys.executable} "
+        script.write_text(f"#!/bin/zsh\nprintf '\\e]0;Sith — jobs\\a'\nexec {sys.executable} "
                           f"{Path(__file__).resolve()} --live\n", encoding="utf-8")
         script.chmod(0o755)
         opened = sys.platform == "darwin" and subprocess.run(["open", "-a", "Terminal", str(script)],

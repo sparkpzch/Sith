@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Jedi's door to the user's Obsidian vault: read freely, write only what the user approved.
+"""Sith's door to the user's Obsidian vault: read freely, write only what the user approved.
 
 Reading
     vault.py where                         vault path, inbox, private folders, pending changes
@@ -28,7 +28,7 @@ token from sith-guard:
     vault.py pending | show <id> | reject <id>
     vault.py apply <id>                    needs the user's approval (token from sith-guard)
     vault.py undo <id>                     restore the note as it was before <id> (also approved)
-    vault.py approve <id>                  for the user in their own Terminal (Jedi is blocked)
+    vault.py approve <id>                  for the user in their own Terminal (Sith is blocked)
     vault.py log [-n 20]
 
 Guard rails (in code, not in a prompt):
@@ -136,7 +136,7 @@ class Refused(Exception):
 
 
 def blocked_reason(rel: Path) -> str:
-    """'' when Jedi may touch this vault-relative path."""
+    """'' when Sith may touch this vault-relative path."""
     if any(part.startswith(".") for part in rel.parts):
         return "hidden/app folder (.obsidian, .trash, plugin data) — off limits"
     low = rel.as_posix().lower()
@@ -403,7 +403,7 @@ def daily_rel(root: Path) -> Path:
 def new_note_text(title: str, body: str, tags: list[str]) -> str:
     if body.startswith("---\n"):
         return body if body.endswith("\n") else body + "\n"
-    head = ["---", f"created: {dt.datetime.now().strftime('%Y-%m-%dT%H:%M')}", "source: jedi"]
+    head = ["---", f"created: {dt.datetime.now().strftime('%Y-%m-%dT%H:%M')}", "source: sith"]
     if tags:
         head.append("tags: [" + ", ".join(t.lstrip("#") for t in tags) + "]")
     head.append("---")
@@ -631,7 +631,7 @@ def take_approval(pid: str) -> None:
 
 def write_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.jedi-tmp")
+    tmp = path.with_name(f".{path.name}.sith-tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
@@ -707,7 +707,7 @@ def cmd_undo(root: Path, a) -> int:
         if p.get("trashed") and Path(p["trashed"]).is_file():
             Path(p["trashed"]).unlink()   # its copy in .trash is now the restored note
         where = "restored the note" if p["op"] == "delete" else "restored the earlier version"
-    else:   # created by Jedi: move to Obsidian's own trash, never delete
+    else:   # created by Sith: move to Obsidian's own trash, never delete
         to_trash(root, rel, a.id)
         where = "moved the note to the vault's .trash"
         src, kept = Path(p.get("source") or "."), state_dir() / "backups" / f"{a.id}.source"

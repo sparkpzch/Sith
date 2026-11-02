@@ -847,7 +847,7 @@ def now_line(stage: str, task_id: str) -> tuple[str, str]:
 
 
 def open_watch_window(run_dir: Path) -> bool:
-    """Called from a non-terminal (e.g. Jedi): open a Terminal window on this Mac running `--watch`."""
+    """Called from a non-terminal (e.g. Sith): open a Terminal window on this Mac running `--watch`."""
     if sys.platform != "darwin" or not shutil.which("open"):
         return False
     script = run_dir / ".watch.command"
@@ -897,7 +897,7 @@ def show_status(run_dir: Path | None, runs_dir: Path) -> int:
 
 
 def jedi_on_api() -> bool:
-    """--api-fallback borrows Jedi's model; useless when that is the same local server."""
+    """--api-fallback borrows Sith's model; useless when that is the same local server."""
     info = flow_models.jedi_model()
     url = info.get("base_url") or ""
     return info.get("provider") not in ("custom", "lmstudio", "") or bool(url) and not flow_models.is_local_url(url)
@@ -905,7 +905,7 @@ def jedi_on_api() -> bool:
 
 def check_local(overrides: dict[str, dict[str, str]] | None = None, report: bool = True) -> int:
     """Exit EXIT_LOCAL_DOWN when a pipeline stage would run on a local server that is down,
-    so the caller (Jedi) can ask the user whether to switch to API instead of failing mid-run."""
+    so the caller (Sith) can ask the user whether to switch to API instead of failing mid-run."""
     roles = tuple(r for stage, rs in STAGE_ROLES.items() if stage not in (overrides or {}) for r in rs)
     rejected = flow_models.api_roles_rejected(MODELS, roles)
     for preset in sorted(set(rejected.values())):
@@ -994,11 +994,11 @@ def _write_mark(mark: dict) -> None:
 
 
 def fallback_start() -> int:
-    """Put every worker role on Jedi's API model for the runs that are waiting; the previous
+    """Put every worker role on Sith's API model for the runs that are waiting; the previous
     roles come back when the last of them finishes (see fallback_release)."""
     global MODELS
     if not jedi_on_api():
-        print("NO_API: --api-fallback needs Jedi on an API model, but Jedi runs on the local server too "
+        print("NO_API: --api-fallback needs Sith on an API model, but Sith runs on the local server too "
               "— start llama-server on the Windows PC", flush=True)
         return EXIT_LOCAL_DOWN
     saved = {r: MODELS.get(f"ROLE_{r}", "LOCAL") for r in flow_models.ROLES if r != "JEDI"}
@@ -1079,11 +1079,11 @@ def main() -> int:
     mode.add_argument("--mode", metavar="local|api[:P]|hybrid[:P]", help="switch all roles local/API in one step")
     mode.add_argument("--set", action="append", metavar="ROLE=PRESET", help="switch one role (repeatable)")
     mode.add_argument("--set-key", metavar="PRESET", help="save an API key for a preset (interactive)")
-    mode.add_argument("--sync", action="store_true", help="re-apply models.env (incl. roles following Jedi)")
+    mode.add_argument("--sync", action="store_true", help="re-apply models.env (incl. roles following Sith)")
     mode.add_argument("--bench", nargs="*", metavar="PRESET", help="measure TTFT and tokens/s per preset (default: all usable)")
     ap.add_argument("--bench-runs", type=int, default=2, help="runs per preset with --bench")
-    ap.add_argument("--key-stdin", action="store_true", help="with --set-key: read the key from stdin (only while Jedi is local)")
-    ap.add_argument("--no-jedi", action="store_true", help="with --mode: leave Jedi's model unchanged")
+    ap.add_argument("--key-stdin", action="store_true", help="with --set-key: read the key from stdin (only while Sith is local)")
+    ap.add_argument("--no-jedi", action="store_true", help="with --mode: leave Sith's model unchanged")
     ap.add_argument("--wait", action="store_true", help="block until the report is ready or a stage needs input")
     ap.add_argument("--api-fallback", action="store_true",
                     help="with --wait: if the local LLM is down, run this task on API, then switch back")
@@ -1130,7 +1130,7 @@ def main() -> int:
         return flow_models.discover()
     if args.sync:
         cfg = flow_models.read_env_file(flow_models.MODELS_ENV)
-        # Jedi is left alone: its model may have been chosen with `hermes model`.
+        # Sith is left alone: its model may have been chosen with `hermes model`.
         code = flow_models.apply({r: cfg.get(f"ROLE_{r}", "LOCAL") for r in flow_models.ROLES if r != "JEDI"})
         flow_models.sync_jedi_fallback(cfg)
         return code
@@ -1197,7 +1197,7 @@ def main() -> int:
         os.execvp("hermes", ["hermes", "chat", "-q", prompt, "--oneshot"])
 
     print(f"Hermes Flow · {task_title(prompt)}", flush=True)
-    if DRY_RUN:  # evals of Jedi's routing: record the dispatch, start nothing
+    if DRY_RUN:  # evals of Sith's routing: record the dispatch, start nothing
         log = Path(os.environ.get("HFLOW_DRY_RUN_LOG", DEFAULT_RUNS_DIR / ".dry-run.jsonl"))
         with log.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": time.time(), "argv": sys.argv[1:], "prompt": prompt}, ensure_ascii=False) + "\n")

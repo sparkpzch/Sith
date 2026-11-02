@@ -16,7 +16,7 @@ PROFILES=(
   "flow-executor|ROLE_EXECUTOR|yes|terminal file code_execution web todo skills|Executes a spec end to end with tools, self-checks every acceptance criterion, then hands off for review."
   "flow-verifier|ROLE_VERIFIER|yes|terminal file code_execution skills|Independent reviewer: verifies each acceptance criterion with evidence and decides PASS or request changes."
   "flow-summarizer|ROLE_SUMMARIZER|no|file|Writes the final user-facing REPORT.md from the spec, work notes and review verdict."
-  "flow-coder|CODE_LOCAL|yes|terminal file todo web skills|Single coding agent run by code_run.py (Jedi's coding harness) on any models.env preset: explore, plan, edit, test, report."
+  "flow-coder|CODE_LOCAL|yes|terminal file todo web skills|Single coding agent run by code_run.py (Sith's coding harness) on any models.env preset: explore, plan, edit, test, report."
 )
 
 # set_toolsets PROFILE "keep list" — enable exactly these built-in toolsets on the cli platform
@@ -67,7 +67,7 @@ for entry in "${PROFILES[@]}"; do
     echo "• $name (created)"
   fi
   install -m 0644 "$ROOT/profiles/$name/SOUL.md" "$HERMES_HOME/profiles/$name/SOUL.md"
-  if [[ "$preset" == JEDI ]]; then echo "  ↷ $name follows Jedi (synced below)"; else apply_preset "$name" "$preset"; fi
+  if [[ "$preset" == JEDI ]]; then echo "  ↷ $name follows Sith (synced below)"; else apply_preset "$name" "$preset"; fi
   set_toolsets "$name" "$keep"
   limit_parallel "$name"
   if [[ "$name" == flow-coder ]]; then
@@ -79,10 +79,10 @@ for entry in "${PROFILES[@]}"; do
     echo "    coding posture on, verify-on-stop on"
   fi
 done
-limit_parallel default   # Jedi shares the same key, so its side requests count too
+limit_parallel default   # Sith shares the same key, so its side requests count too
 echo "✓ parallel side requests per profile: ${API_MAX_PARALLEL:-1} (subagents + auxiliary) · local stream stall cutoff: ${LOCAL_STREAM_STALE_TIMEOUT:-240}s"
 (( MODELS_ONLY )) && exit 0
-python3 "$ROOT/scripts/hflow.py" --sync   # roles set to JEDI copy Jedi's model + credentials
+python3 "$ROOT/scripts/hflow.py" --sync   # roles set to JEDI copy Sith's model + credentials
 
 # Dispatcher (runs in the default profile's gateway):
 #  - max_in_progress 1: a single local GPU slot; parallel workers would just queue and time out.

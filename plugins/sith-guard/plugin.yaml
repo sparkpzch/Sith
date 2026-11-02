@@ -1,3 +1,3 @@
 name: sith-guard
 version: "1.0"
-description: "Code-level guard rails for Jedi: no claimed dispatch without the dispatch command, no clarify loops, routing hints once the user chose local or Claude."
+description: "Code-level guard rails for Sith: no claimed dispatch without the dispatch command, no clarify loops, routing hints once the user chose local or Claude."

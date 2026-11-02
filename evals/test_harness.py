@@ -787,7 +787,7 @@ class BlenderCheck(unittest.TestCase):
         self.assertEqual(flow_gate.run_cmd(f"{SCRIPTS}/blender_check.py missing.blend", self.dir)["exit"], 1)
 
 
-class JediGuard(unittest.TestCase):
+class SithGuard(unittest.TestCase):
     """The sith-guard Hermes plugin's hooks, called the way Hermes calls them."""
 
     def setUp(self):
@@ -890,8 +890,8 @@ class JediGuard(unittest.TestCase):
         self.assertIn("CLAUDE", self.turn("b")["context"])
 
     def test_model_switch_typed_mid_run(self):
-        """23:10 Jedi started Sonnet; 23:11 the user typed "เปลี่ยนเป็น Claude Opus" while it ran (out-of-band);
-        Jedi said it would stop and restart but ran nothing, and Sonnet kept going."""
+        """23:10 Sith started Sonnet; 23:11 the user typed "เปลี่ยนเป็น Claude Opus" while it ran (out-of-band);
+        Sith said it would stop and restart but ran nothing, and Sonnet kept going."""
         self.g.RUNNING_DIR = Path(tempfile.mkdtemp(prefix="running-"))
         marker = self.g.RUNNING_DIR / "1.json"
         marker.write_text(json.dumps({"pid": os.getpid(), "model": "sonnet", "workdir": "/x/ruin_work",
@@ -963,7 +963,7 @@ class JediGuard(unittest.TestCase):
 
     def test_reply_header_names_the_models(self):
         import types                     # stand-in for hermes_cli.skin_engine (Hermes needs a newer Python)
-        skin = types.SimpleNamespace(branding={"response_label": " ✦ Jedi "})
+        skin = types.SimpleNamespace(branding={"response_label": " ✦ Sith "})
         skin.get_branding = lambda key, fallback="": skin.branding.get(key, fallback)
         engine = types.ModuleType("hermes_cli.skin_engine")
         engine.get_active_skin = lambda: skin
@@ -1087,7 +1087,7 @@ class JediGuard(unittest.TestCase):
         return tmp / "vault"
 
     def vault_cmd(self, *args, stdin=""):
-        """Run vault.py the way Jedi does, passing its output through the guard's post hook."""
+        """Run vault.py the way Sith does, passing its output through the guard's post hook."""
         import shlex
         cmd = "~/Downloads/_Work/Sith/scripts/vault.py " + " ".join(map(shlex.quote, args))
         block = self.g.on_pre_tool_call(tool_name="terminal", args={"command": cmd}, session_id="s")

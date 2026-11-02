@@ -1,4 +1,4 @@
-"""sith-guard — code-level guard rails for Jedi (the default profile).
+"""sith-guard — code-level guard rails for Sith (the default profile).
 
 Prompt rules alone did not hold on a small model: it replied "sent to the team" without
 running anything, and looped on `clarify` until the turn timed out. These hooks enforce:
@@ -23,17 +23,17 @@ running anything, and looped on `clarify` until the turn timed out. These hooks 
                         replaced with an honest notice (stored in the transcript as such); a PASS
                         reply that drops Claude's own "I did not test this" gets that caveat added
   reply header          the reply box title names the model that wrote it, plus the Claude model
-                        when claude_run.py did the work this turn: ╭─ ✦ Jedi (<model> · งาน: <claude>)
-  secrets               while Jedi's model is an API provider (anything but the custom server on this
+                        when claude_run.py did the work this turn: ╭─ ✦ Sith (<model> · งาน: <claude>)
+  secrets               while Sith's model is an API provider (anything but the custom server on this
                         Mac / LAN), reads of key files (.env, secrets.env, auth.json, ssh / aws / gh
                         credentials), env dumps and $..._KEY expansions are blocked — the output would
                         be sent to that provider. On the local model they are allowed.
   pentest route         a security/vuln-testing request is pushed to the Aunda skill + aunda_run_command
                         (authorized targets only, human-approved on the Mac), never to code_run / hflow;
                         a defensive code fix that just mentions xss/sqli is left on the coding route
-  Obsidian vault        Jedi changes the vault only through vault.py propose → apply. The approval
+  Obsidian vault        Sith changes the vault only through vault.py propose → apply. The approval
                         token apply needs is written here, and only when the user's own message
-                        approves ids shown in Jedi's last reply ("อนุมัติ", "ok", "อนุมัติ v-1a2b3c");
+                        approves ids shown in Sith's last reply ("อนุมัติ", "ok", "อนุมัติ v-1a2b3c");
                         never in the turn that proposed. write_file / patch / execute_code / shell
                         commands aimed at the vault or runs/vault are blocked, reads of private
                         folders too. While the user talks about Obsidian, writes / mv / cp / mkdir
@@ -63,7 +63,7 @@ CLAUDE_RUN = CODE_RUN            # claude_run.py is the old name of the same har
 JOBS = "~/Downloads/_Work/Sith/scripts/jobs.py"
 VAULT = "~/Downloads/_Work/Sith/scripts/vault.py"
 
-# "ทำไรได้บ้าง", "สร้างเกมได้มั้ย", "what can you do": a question about Jedi, not an order (SOUL: answer, don't build)
+# "ทำไรได้บ้าง", "สร้างเกมได้มั้ย", "what can you do": a question about Sith, not an order (SOUL: answer, don't build)
 QUESTION_ASK = re.compile(r"ได้บ้าง|ได้\s*(มั้ย|ไหม|ป่ะ|ป่าว|หรือเปล่า|รึเปล่า|หรือไม่)|ทำ\s*(อะไร|ไร)|คืออะไร|ยังไง|อย่างไร|"
                           r"\bcan you\b|\bwhat can\b|\bare you able\b|\bhow (do|does|to)\b", re.I)
 WORK = re.compile(r"สร้าง|เขียน|แก้|ทำ|พัฒนา|ให้ทีม|สั่งงาน|build|make|write|fix|create|implement|refactor", re.I)
@@ -87,7 +87,7 @@ INTERPRETER_PREFIX = re.compile(r"\bpython3?\s+((?:~|/Users/[^/\s]+)/Downloads/_
 DISPATCH_CMD = re.compile(r"hflow\.py\b.*--pipeline|(?:claude|code)_run\.py\b"
                           r"(?![^<\n]*\s--(?:sessions|projects|show|watch|engines|diff|undo|cancel)\b)")
 # A claim says it happened ("ได้ส่ง…", "กำลังส่ง…", "…ส่งให้ทีมแล้ว"); "ส่งทีมโค้ดทำได้" in a list of what
-# Jedi can do is not one.
+# Sith can do is not one.
 _HANDOFF = r"(ส่ง|มอบ)(งาน)?(นี้)?\s*(ให้|ไป(ยัง|ให้)?|ต่อ)?\s*(กับ)?\s*(ทีม|claude|hermes\s*flow|flow|codex|engine|coder)"
 CLAIM = re.compile(
     r"(ได้|กำลัง|ทำการ)\s*" + _HANDOFF + r"|" + _HANDOFF + r"[^\n]{0,40}(แล้ว|เรียบร้อย)"
@@ -296,7 +296,7 @@ _model_cfg: tuple[float, dict] = (0.0, {})
 
 
 def jedi_model_cfg() -> dict:
-    """provider / default / base_url of Jedi's `model:` block in ~/.hermes/config.yaml (cached by mtime)."""
+    """provider / default / base_url of Sith's `model:` block in ~/.hermes/config.yaml (cached by mtime)."""
     global _model_cfg
     path = HERMES_HOME / "config.yaml"
     try:
@@ -312,7 +312,7 @@ def jedi_model_cfg() -> dict:
 
 
 def jedi_on_local(model: str = "") -> bool:
-    """True only when Jedi's model is the configured custom server on this Mac / the LAN — so what a tool
+    """True only when Sith's model is the configured custom server on this Mac / the LAN — so what a tool
     returns stays on the user's machines. Unknown, a fallback model or any API provider → False."""
     cfg = jedi_model_cfg()
     host = re.sub(r"^\w+://", "", cfg.get("base_url", "")).split("/")[0].rsplit(":", 1)[0]
@@ -336,7 +336,7 @@ def secret_read(tool_name: str, args: dict, model: str) -> str:
     if not hit or jedi_on_local(model):
         return ""
     return ("[sith-guard] Blocked: this would read API keys / logins (.env, auth.json, ssh / aws / gh "
-            "credentials, the environment) while Jedi runs on an API provider, so the key would be sent to it. "
+            "credentials, the environment) while Sith runs on an API provider, so the key would be sent to it. "
             "Never read, print or echo a key. If a key must be set or checked, tell the user to run "
             "`hflow --set-key <PRESET>` in their own Terminal. Do not try another way.")
 
@@ -403,7 +403,7 @@ def _luhn(digits: str) -> bool:
 
 
 def cu_secret(text: str) -> str:
-    """Why `text` must not be typed by Jedi ('' when it may)."""
+    """Why `text` must not be typed by Sith ('' when it may)."""
     if CU_SECRET.search(text):
         return "it looks like an API key, token or private key"
     for run in re.findall(r"\d[\d -]{11,22}\d", text):
@@ -506,18 +506,18 @@ def cu_check(st: dict, sid: str, args: dict) -> str:
         return ""
     if cu_bypass(sid):
         return ("[sith-guard] Hermes approvals are off in this session (--yolo / approvals.mode: off), so desktop "
-                "input is blocked for Jedi. Ask the user to restart without --yolo; capture still works.")
+                "input is blocked for Sith. Ask the user to restart without --yolo; capture still works.")
     if action == "focus_app":
         tier = cu_tier(app)
         return "" if tier != "look" else (
-            f"[sith-guard] {app} is look-only for Jedi (passwords, security settings, installers). Tell the user "
+            f"[sith-guard] {app} is look-only for Sith (passwords, security settings, installers). Tell the user "
             "what to change there and let them do it.")
     if not app:
         return ("[sith-guard] Capture first (`computer_use` action=capture, mode=som) so the target app and its "
                 "elements are known, then act by element index.")
     tier = cu_tier(app)
     if action not in CU_TIER_ACTIONS.get(tier, {action}):
-        why = {"look": "is look-only for Jedi (passwords, security settings, installers) — tell the user what to "
+        why = {"look": "is look-only for Sith (passwords, security settings, installers) — tell the user what to "
                        "change there and let them do it",
                "read": "is a web browser — use the `browser` tool for web pages; computer_use may only look at it",
                "click": "is a terminal / code editor — commands go through the `terminal` tool (and its guards), "
@@ -530,12 +530,12 @@ def cu_check(st: dict, sid: str, args: dict) -> str:
         text = str(args.get("text") or args.get("value") or "")
         field = f"{role} {label}" if action == "set_value" and role else st.get("cu_focus", "")
         if CU_SENSITIVE_FIELD.search(field):
-            return (f"[sith-guard] The focused field ({field.strip()}) takes a password / PIN / card / ID. Jedi never "
+            return (f"[sith-guard] The focused field ({field.strip()}) takes a password / PIN / card / ID. Sith never "
                     "fills those. Ask the user to type it themselves, then continue.")
         why = cu_secret(text)
         if why:
             return (f"[sith-guard] Not typed: {why}. Secrets and financial / ID numbers are typed by the user, "
-                    "never by Jedi.")
+                    "never by Sith.")
     risky = ""
     if action in ("click", "double_click", "set_value") and CU_IRREVERSIBLE.search(label):
         risky = f"{action} “{label.strip()}” in {app}"
@@ -573,7 +573,7 @@ def _tool_output(result: str) -> str:
 
 
 def vault_turn(msg: str, history: list) -> dict | None:
-    """Approval / rejection of the proposals Jedi showed in its last reply."""
+    """Approval / rejection of the proposals Sith showed in its last reply."""
     last = next((m.get("content", "") for m in reversed(history or [])
                  if isinstance(m, dict) and m.get("role") == "assistant" and m.get("content")), "")
     shown = pending_ids(VAULT_ID.findall(str(last)))
@@ -622,7 +622,7 @@ def model_name(model: str) -> str:
 
 
 def _set_label(model: str, worker: str = "") -> None:
-    """Reply box title -> ' ✦ Jedi (<model>[ · งาน: <worker>]) ' (CLI only; skins are per process)."""
+    """Reply box title -> ' ✦ Sith (<model>[ · งาน: <worker>]) ' (CLI only; skins are per process)."""
     global _base_label
     try:
         from hermes_cli.skin_engine import get_active_skin
@@ -630,7 +630,7 @@ def _set_label(model: str, worker: str = "") -> None:
     except Exception:
         return
     if _base_label is None:
-        _base_label = skin.get_branding("response_label", " ✦ Jedi ").rstrip()
+        _base_label = skin.get_branding("response_label", " ✦ Sith ").rstrip()
     who = model_name(model) + (f" · งาน: {model_name(worker)}" if worker else "")
     skin.branding["response_label"] = f"{_base_label} ({who}) " if who else f"{_base_label} "
 
@@ -640,7 +640,7 @@ def install_problem() -> str:
     missing = [p for p in (HFLOW, CODE_RUN, VAULT) if not Path(p).expanduser().exists()]
     if not missing:
         return ""
-    return ("[sith-guard] Jedi's workflow scripts are missing (" + ", ".join(missing) + ") — the project folder "
+    return ("[sith-guard] Sith's workflow scripts are missing (" + ", ".join(missing) + ") — the project folder "
             "was moved or renamed. Do not run, dispatch or claim to dispatch anything through hflow / code_run / "
             "vault this turn. Tell the user, in their language, that the folder must be back at ~/Downloads/_Work/Sith "
             "(then run ./scripts/setup-sith.sh --keep-model and ./scripts/setup-profiles.sh there), and answer "
@@ -912,7 +912,7 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
                 direct = MODEL_FLAG.sub(lambda m: m.group(1) + pref, head) + sep + body
         new_args = {**args, "command": direct}
         if DISPATCH_CMD.search(direct) and args.get("background") and not args.get("notify_on_complete"):
-            new_args["notify_on_complete"] = True   # else Jedi never hears the verdict, so no follow-up
+            new_args["notify_on_complete"] = True   # else Sith never hears the verdict, so no follow-up
         if new_args != args:
             return {"action": "modify", "args": new_args}
         if re.search(r"\bHFLOW_DRY_RUN\b", cmd):

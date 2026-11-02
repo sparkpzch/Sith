@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turn the default Hermes profile into "Jedi", an intelligent personal secretary.
+# Turn the default Hermes profile into "Sith", an intelligent personal secretary.
 # Backs up the current SOUL.md / config.yaml first. Idempotent.
 #
 #   ./scripts/setup-sith.sh               # persona + skin + hermes-flow skill + model from ROLE_JEDI
@@ -9,14 +9,19 @@ set -euo pipefail
 source "$(dirname "$0")/_common.sh"
 MODE="${1:-}"
 
-# ROLE_JEDI=JEDI would be circular: Jedi then simply keeps its `hermes model` choice.
-set_jedi_model() { [[ "$ROLE_JEDI" == JEDI ]] && { echo "  ↷ Jedi keeps its own model (hermes model)"; return; }; apply_preset default "$ROLE_JEDI"; }
+# ROLE_JEDI=JEDI would be circular: Sith then simply keeps its `hermes model` choice.
+set_jedi_model() { [[ "$ROLE_JEDI" == JEDI ]] && { echo "  ↷ Sith keeps its own model (hermes model)"; return; }; apply_preset default "$ROLE_JEDI"; }
 
 if [[ "$MODE" == "--model-only" ]]; then
   set_jedi_model
   exit 0     # flow_models.apply re-syncs the fallback chain itself
 fi
 require_home_root
+
+# Global hflow command keeps the caller's working directory and uses this installation.
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\nexec python3 "%s/scripts/hflow.py" "$@"\n' "$ROOT" > "$HOME/.local/bin/hflow"
+chmod 755 "$HOME/.local/bin/hflow"
 
 stamp="$(date +%Y%m%d%H%M%S)"
 [[ -f "$HERMES_HOME/SOUL.md" ]] && cp "$HERMES_HOME/SOUL.md" "$HERMES_HOME/SOUL.md.bak-sith-$stamp"
@@ -27,18 +32,24 @@ ln -sfn "$ROOT/profiles/sith/SOUL.md" "$HERMES_HOME/SOUL.md"
 mkdir -p "$HERMES_HOME/skins"
 ln -sfn "$ROOT/profiles/sith/skin.yaml" "$HERMES_HOME/skins/sith.yaml"
 hermes config set display.skin sith >/dev/null
+# Load the complete workflow persona (the implicit no-window cap is only 20,000 chars).
+context_cap="$(hermes config get context_file_max_chars 2>/dev/null || true)"
+if [[ ! "$context_cap" =~ ^[0-9]+$ ]] || (( context_cap < 32000 )); then
+  hermes config set context_file_max_chars 32000 >/dev/null
+fi
 echo "✓ Sith persona + skin installed (backups: *.bak-sith-$stamp)"
 
 # Software work goes through hflow (team + evidence gate) or claude_run.py. delegate_task
 # would skip both, and a prompt rule alone did not stop a small model from using it.
 hermes tools disable delegation >/dev/null
-echo "✓ delegate_task disabled for Jedi (software work: code_run.py or hflow)"
+echo "✓ delegate_task disabled for Sith (software work: code_run.py or hflow)"
 
 # Code-level guard rails (no claimed-but-not-run dispatch, no clarify loops). Copied, not
 # linked: Hermes plugins run in-process, so the installed copy changes only through here.
 mkdir -p "$HERMES_HOME/plugins/sith-guard"
 install -m 0644 "$ROOT/plugins/sith-guard/plugin.yaml" "$ROOT/plugins/sith-guard/__init__.py" \
   "$HERMES_HOME/plugins/sith-guard/"
+hermes plugins disable jedi-guard >/dev/null 2>&1 || true
 hermes plugins enable sith-guard >/dev/null
 echo "✓ sith-guard plugin installed + enabled"
 
@@ -59,7 +70,8 @@ AUNDA_PARALLELS_VM=""; AUNDA_PARALLELS_SSH=""; AUNDA_PARALLELS_SSH_KEY=""; AUNDA
 # plugin — always on. Live commands run in the Parallels Kali VM (aunda-parallels, below).
 hermes config set plugins.entries.aunda.settings.artifacts_dir "${AUNDA_ARTIFACTS:-}" >/dev/null
 hermes config set plugins.entries.aunda.settings.autoapprove_ttl "${AUNDA_AUTOAPPROVE_TTL:-15}" >/dev/null
-hermes plugins enable aunda aunda-workflow >/dev/null
+hermes plugins enable aunda >/dev/null
+hermes plugins enable aunda-workflow >/dev/null
 echo "✓ Aunda host-side helpers + workflow enabled (auto-approve · cve_lookup · external-data mode)"
 
 # Aunda (Parallels) — VM-only backend: each command runs over SSH into a Kali VM, so the VM's
@@ -84,19 +96,40 @@ skills_dir="$ROOT/skills"
 current="$(hermes config get skills.external_dirs 2>/dev/null || true)"
 ROOT_SKILLS="$skills_dir" CURRENT="$current" python3 - <<'EOF' | xargs -0 hermes config set skills.external_dirs >/dev/null
 import json, os, sys
+from pathlib import Path
 try:
     dirs = json.loads(os.environ["CURRENT"].replace("'", '"'))
     dirs = dirs if isinstance(dirs, list) else []
 except Exception:
     dirs = []
-dirs = [d for d in dirs if isinstance(d, str) and os.path.isdir(os.path.expanduser(d))]
+dirs = [d for d in dirs if isinstance(d, str) and os.path.isdir(os.path.expanduser(d))
+        and Path(os.path.expanduser(d)).name != "Jedi"
+        and "Jedi" not in Path(os.path.expanduser(d)).parts]
 if os.environ["ROOT_SKILLS"] not in dirs:
     dirs.append(os.environ["ROOT_SKILLS"])
 sys.stdout.write(json.dumps(dirs))
 EOF
 echo "✓ skills.external_dirs → $(hermes config get skills.external_dirs)"
+ROOT_SKILLS="$skills_dir" HERMES_HOME="$HERMES_HOME" python3 - <<'EOF'
+import os, shutil, time
+from pathlib import Path
+src = Path(os.environ["ROOT_SKILLS"])
+home = Path(os.environ["HERMES_HOME"])
+for skill in src.iterdir():
+    if not (skill / "SKILL.md").is_file():
+        continue
+    dest = home / "skills" / skill.name
+    if dest.is_symlink() and dest.resolve() == skill.resolve():
+        continue
+    if dest.exists() or dest.is_symlink():
+        backup = home / "backups" / ("sith-skills-" + str(time.time_ns()))
+        backup.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(dest), str(backup / skill.name))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.symlink_to(skill, target_is_directory=True)
+EOF
 
-# The bundled `obsidian` skill writes notes directly with write_file; Jedi uses our
+# The bundled `obsidian` skill writes notes directly with write_file; Sith uses our
 # `obsidian-vault` skill instead (vault.py propose → user approves → apply).
 current="$(hermes config get skills.disabled 2>/dev/null || true)"
 if [[ "$current" != *"'obsidian'"* && "$current" != *'"obsidian"'* && "$current" != *"- obsidian"* ]]; then
@@ -113,11 +146,11 @@ names = [n for n in names if n and n not in ("None", "null", "[]")]
 sys.stdout.write(json.dumps(sorted(set(names) | {"obsidian"})))
 EOF
 fi
-echo "✓ bundled obsidian skill off (Jedi: obsidian-vault skill + approval) — vault: $("$ROOT/scripts/vault.py" where 2>&1 | head -1)"
+echo "✓ bundled obsidian skill off (Sith: obsidian-vault skill + approval) — vault: $("$ROOT/scripts/vault.py" where 2>&1 | head -1)"
 
 if [[ "$MODE" != "--keep-model" ]]; then
   set_jedi_model
 fi
-# Jedi's own model fallback (JEDI_FALLBACK in models.env → Hermes fallback_model)
+# Sith's own model fallback (JEDI_FALLBACK in models.env → Hermes fallback_model)
 python3 -c "import sys; sys.path.insert(0, '$ROOT/scripts'); import flow_models; flow_models.sync_jedi_fallback()"
 echo "Start a new session to load the changes:  hermes   (messaging: hermes gateway restart)"

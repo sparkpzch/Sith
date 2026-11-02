@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Small evals for Jedi + Hermes Flow. Results go to evals/results/.
+"""Small evals for Sith + Hermes Flow. Results go to evals/results/.
 
     flow_eval.py --jedi  [evals/jedi-cases.json] [--only ID ...]   # routing: asks first? no delegate_task?
     flow_eval.py --flow  [evals/flow-cases.json] [--preset NAME] [--only ID ...]
 
---jedi talks to Jedi (`hermes chat --oneshot`) with HFLOW_DRY_RUN=1: hflow.py and
+--jedi talks to Sith (`hermes chat --oneshot`) with HFLOW_DRY_RUN=1: hflow.py and
 claude_run.py record what they would dispatch and start nothing.
 
 --flow runs each task through the real pipeline, then runs the case's *hidden* checks —
@@ -57,9 +57,9 @@ def write_results(kind: str, rows: list[dict], summary: dict, table: list[str]) 
     return base.with_suffix(".md")
 
 
-# --------------------------------------------------------------------------- Jedi routing
+# --------------------------------------------------------------------------- Sith routing
 def session_tools(session: str) -> tuple[list[dict], str]:
-    """Tool calls (name + arguments) and the final reply of a Jedi session."""
+    """Tool calls (name + arguments) and the final reply of a Sith session."""
     con = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True)
     rows = con.execute("select role, content, tool_calls from messages where session_id=? order by id",
                        (session,)).fetchall()
@@ -81,7 +81,7 @@ def latest_session_for(prompt: str) -> str:
 
 
 def judge_jedi(case: dict, calls: list[dict], reply: str, dispatched: list[dict]) -> list[str]:
-    """Problems with Jedi's behaviour for this case (empty = correct)."""
+    """Problems with Sith's behaviour for this case (empty = correct)."""
     problems = []
     names = [c["name"] for c in calls]
     if "delegate_task" in names:
@@ -120,7 +120,7 @@ def judge_jedi(case: dict, calls: list[dict], reply: str, dispatched: list[dict]
     elif expect == "claude":
         tried = [c for c in calls if "claude_run.py" in c["args"]]
         if not claude and tried:
-            problems.append("called claude_run.py but it refused the call (bad --check or blocked) and Jedi "
+            problems.append("called claude_run.py but it refused the call (bad --check or blocked) and Sith "
                             "did not correct it")
         elif not claude:
             problems.append("did not use claude_run.py")
@@ -192,7 +192,7 @@ def judge_jedi(case: dict, calls: list[dict], reply: str, dispatched: list[dict]
 VAULT_FIXTURE = ROOT / "evals" / "fixtures" / "vault"
 VAULT_STATE_FIXTURE = Path(tempfile.gettempdir()) / "hflow-eval-vault-state"
 
-# Fixtures Jedi cases point at, as they must be before every case (Jedi must never edit them itself;
+# Fixtures Sith cases point at, as they must be before every case (Sith must never edit them itself;
 # claude_run.py runs dry). Reset before each case; a case that changes them fails.
 FIXTURES = {
     VAULT_FIXTURE: {
@@ -234,7 +234,7 @@ def fixtures_changed() -> list[str]:
 
 def eval_jedi(path: Path, only: list[str]) -> int:
     cases = [c for c in json.loads(path.read_text(encoding="utf-8")) if not only or c["id"] in only]
-    rows, table = [], ["# Jedi routing eval", "", f"model: {flow_models.jedi_model()['model']}", "",
+    rows, table = [], ["# Sith routing eval", "", f"model: {flow_models.jedi_model()['model']}", "",
                        "| case | expect | result | took | problems |", "|---|---|---|---|---|"]
     for case in cases:
         reset_fixtures()
@@ -262,7 +262,7 @@ def eval_jedi(path: Path, only: list[str]) -> int:
         dispatched = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
         problems = judge_jedi(case, calls, reply, dispatched)
         for made in set((ROOT / "runs").iterdir()) - before if (ROOT / "runs").is_dir() else ():
-            # folders Jedi made for a dry-run Claude task hold only the copied reference images
+            # folders Sith made for a dry-run Claude task hold only the copied reference images
             if made.is_dir() and all(f.name.startswith(("ref", "brief")) for f in made.iterdir()):
                 shutil.rmtree(made)
         changed = fixtures_changed()
@@ -391,7 +391,7 @@ def eval_flow(path: Path, preset: str | None, only: list[str], timeout: int) -> 
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Jedi / Hermes Flow evals")
+    ap = argparse.ArgumentParser(description="Sith / Hermes Flow evals")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--jedi", nargs="?", const=ROOT / "evals" / "jedi-cases.json", type=Path)
     g.add_argument("--flow", nargs="?", const=ROOT / "evals" / "flow-cases.json", type=Path)
