@@ -1,7 +1,7 @@
 """Aunda host-side helpers. The Docker execution backend has been retired — command execution
 now runs in a Parallels Kali VM (plugin `aunda-parallels`). What remains here is host-side and
 backend-independent:
-  - aunda_autoapprove — sudo-unlocked, time-limited token that skips the per-command approval
+  - aunda_autoapprove — sudo-unlocked token that skips the per-command approval
     prompt (the SAME ~/.aunda/autoapprove token the aunda-parallels tools honor).
   - cve_lookup       — structured CVE lookups (NVD / OSV / CISA KEV / GitHub Advisory).
   - aunda_external   — the external-data mode (off/cve/full) that gates cve_lookup and the web
@@ -35,15 +35,19 @@ def _audit(ctx, entry):
         pass
 
 
-# ---- auto-approve (sudo-unlocked, time-limited; shared token) ------------------------------
+# ---- auto-approve (sudo-unlocked; shared token, 0 minutes = until off) --------------------
 
 def _autoapprove_file():
     return Path(os.path.expanduser("~/.aunda/autoapprove"))
 
 
 def _autoapprove_left():
+    """Seconds remaining; -1 means unlocked until explicitly switched off."""
     try:
-        expiry = float(_autoapprove_file().read_text().strip())
+        raw = _autoapprove_file().read_text().strip()
+        if raw == "unlimited":
+            return -1
+        expiry = float(raw)
         return max(0, int(expiry - time.time()))
     except Exception:
         return 0
@@ -88,14 +92,15 @@ def _sudo_authenticate():
 def autoapprove(ctx, args, session_id="", **kwargs):
     """status | on | off. 'on' confirms the operator with `sudo -v`: Hermes shows its own
     password prompt (type the Mac password right here in Hermes — it is hidden, redacted from
-    logs, piped straight to sudo and never stored), then writes a time-limited token the
+    logs, piped straight to sudo and never stored), then writes a shared token the
     aunda-parallels tools honor. Fails closed if the password is wrong or no prompt is possible."""
     action = (args.get("action") or "status").lower()
     token = _autoapprove_file()
     try:
         if action == "status":
             left = _autoapprove_left()
-            return json.dumps({"auto_approve": left > 0, "seconds_left": left})
+            return json.dumps({"auto_approve": left != 0, "seconds_left": left,
+                               "until_off": left == -1})
         if action == "off":
             try:
                 token.unlink()
@@ -104,13 +109,24 @@ def autoapprove(ctx, args, session_id="", **kwargs):
             _audit(ctx, {"ts": time.time(), "event": "autoapprove_off", "session": session_id})
             return json.dumps({"auto_approve": False, "status": "disabled"})
         if action == "on":
-            ttl = int(ctx.get_config("autoapprove_ttl", default=15) or 15)
+            ttl = int(ctx.get_config("autoapprove_ttl", default=0))
+            if ttl < 0:
+                raise ValueError("autoapprove_ttl must be >= 0 (0 = until off)")
+            left = _autoapprove_left()
+            if left != 0:
+                if ttl == 0 and left > 0:
+                    token.write_text("unlimited")
+                    _audit(ctx, {"ts": time.time(), "event": "autoapprove_until_off",
+                                 "session": session_id, "via": "existing-unlock"})
+                    left = -1
+                return json.dumps({"auto_approve": True, "status": "already enabled",
+                                   "seconds_left": left, "until_off": left == -1})
             outcome = _sudo_authenticate()
             if outcome == "ok":
                 token.parent.mkdir(parents=True, exist_ok=True)
-                token.write_text(str(time.time() + ttl * 60))
+                token.write_text("unlimited" if ttl == 0 else str(time.time() + ttl * 60))
                 _audit(ctx, {"ts": time.time(), "event": "autoapprove_on", "minutes": ttl, "session": session_id})
-                return json.dumps({"auto_approve": True, "minutes": ttl})
+                return json.dumps({"auto_approve": True, "minutes": ttl, "until_off": ttl == 0})
             _audit(ctx, {"ts": time.time(), "event": "autoapprove_denied", "reason": outcome, "session": session_id})
             msg = {"wrong": "that password was not accepted by sudo — auto-approve not enabled. "
                             "Run `aunda_autoapprove on` to try again.",
@@ -297,7 +313,7 @@ def register(ctx):
     ctx.register_tool(
         name="aunda_autoapprove", toolset="aunda",
         schema={"name": "aunda_autoapprove",
-                "description": "Manage auto-approve: 'status' shows time left; 'on' confirms the operator with sudo — Hermes shows its own password prompt, so the user types their Mac password right here in Hermes (hidden, redacted from logs, piped straight to sudo, never stored) — then unlocks approval-free runs for a time window; 'off' relocks. The aunda-parallels tools honor this token; scope and the audit log always apply, even while on.",
+                "description": "Manage auto-approve: 'status' shows whether it is unlocked; 'on' confirms the operator with sudo through Hermes' hidden password prompt (never stored), then unlocks approval-free runs until 'off' by default (autoapprove_ttl=0). A positive autoapprove_ttl sets a window in minutes. Calling 'on' while already unlocked does not prompt again. Scope and audit always apply.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["status", "on", "off"], "default": "status"}},
                     "additionalProperties": False}},

@@ -10,7 +10,7 @@ The same three controls as the Docker plugin always apply, in this order:
      (`request_tool_approval`), which surfaces on the CLI AND in the desktop / gateway UI, so the
      prompt actually pops up however Hermes is run. Pick [s]ession / [a]lways once to stop the
      per-command loop. By default (config `autoapprove_default`, on) the first command also tries
-     to unlock the sudo-gated auto-approve window (`autoapprove_ttl`, 15 min) via Hermes' sudo
+     to unlock sudo-gated auto-approve (`autoapprove_ttl`, 0 = until off) via Hermes' sudo
      prompt where one is available (CLI / registered callback); where it is not, it silently falls
      back to the normal approval popup — no hang, no re-nag. Set autoapprove_default=false to skip
      the sudo unlock. Either way approval skips only the prompt — scope and audit still apply, and
@@ -22,6 +22,7 @@ The same three controls as the Docker plugin always apply, in this order:
 The VM name, ssh target and key come from config/env, never from the model, so these tools can
 only ever reach the configured Kali VM."""
 import base64
+import importlib.util
 import json
 import os
 import re
@@ -35,6 +36,15 @@ import urllib.request
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
+
+
+_mitm_spec = importlib.util.spec_from_file_location('aunda_wifi_mitm', Path(__file__).with_name('wifi_mitm.py'))
+_mitm = importlib.util.module_from_spec(_mitm_spec)
+_mitm_spec.loader.exec_module(_mitm)
+
+
+def wifi_mitm(ctx, args, session_id="", **kwargs):
+    return _mitm.handle(globals(), ctx, args, session_id)
 
 
 # ---- VM / SSH backend ----------------------------------------------------------------------
@@ -276,8 +286,12 @@ def _scope_check(ctx, target, command):
 # ---- auto-approve (shared token with the Docker plugin) ------------------------------------
 
 def _autoapprove_left():
+    """Seconds remaining; -1 means unlocked until explicitly switched off."""
     try:
-        expiry = float(Path(os.path.expanduser("~/.aunda/autoapprove")).read_text().strip())
+        raw = Path(os.path.expanduser("~/.aunda/autoapprove")).read_text().strip()
+        if raw == "unlimited":
+            return -1
+        expiry = float(raw)
         return max(0, int(expiry - time.time()))
     except Exception:
         return 0
@@ -295,10 +309,10 @@ _deauth_approved: set = set()
 
 
 def _autoapprove_ttl(ctx):
-    try:
-        return int(ctx.get_config("autoapprove_ttl", default=15) or 15)
-    except Exception:
-        return 15
+    ttl = int(ctx.get_config("autoapprove_ttl", default=0))
+    if ttl < 0:
+        raise ValueError("autoapprove_ttl must be >= 0 (0 = until off)")
+    return ttl
 
 
 def _autoapprove_default(ctx):
@@ -343,16 +357,16 @@ def _unlock_autoapprove(ctx, session_id):
     """Switch auto-approve ON for the window by confirming sudo (the Hermes password prompt),
     then writing the shared ~/.aunda/autoapprove token. True if now unlocked. A decline is
     remembered for the session so the user is not re-prompted on every command."""
-    if _autoapprove_left() > 0:
+    if _autoapprove_left() != 0:
         return True
     if session_id in _autoapprove_declined:
         return False
+    ttl = _autoapprove_ttl(ctx)
     outcome = _sudo_authenticate()
     if outcome == "ok":
-        ttl = _autoapprove_ttl(ctx)
         tok = Path(os.path.expanduser("~/.aunda/autoapprove"))
         tok.parent.mkdir(parents=True, exist_ok=True)
-        tok.write_text(str(time.time() + ttl * 60))
+        tok.write_text("unlimited" if ttl == 0 else str(time.time() + ttl * 60))
         _audit(ctx, {"ts": time.time(), "event": "autoapprove_on", "minutes": ttl,
                      "session": session_id, "via": "auto-default"})
         return True
@@ -509,7 +523,7 @@ def run_command(ctx, args, session_id="", **kwargs):
         description = (f"Run inside Parallels Kali VM '{vm}' ({_ssh_target(ctx)}); target: {tgt_desc}; "
                        f"timeout: {timeout}s; {scope_msg}\n{explanation}")
 
-        if _autoapprove_left() > 0:
+        if _autoapprove_left() != 0:
             mode = "auto"
         elif _autoapprove_default(ctx) and _unlock_autoapprove(ctx, session_id):
             mode = "auto"
@@ -669,6 +683,54 @@ def wifi_scan(ctx, args, session_id="", **kwargs):
 
 # ---- wifi: capture (authorized AP only) ----------------------------------------------------
 
+def _radio_guard_script():
+    """PHY lock shared with wifi_lab_runner; restore the original interface on exit."""
+    return r'''
+umask 077
+PHY=$(basename "$(readlink -f "/sys/class/net/$IFACE/phy80211" 2>/dev/null)")
+case "$PHY" in phy[0-9]*) ;; *) echo ERROR=adapter_unavailable; exit 1;; esac
+command -v flock >/dev/null || { echo ERROR=missing_flock; exit 1; }
+mkdir -p "$HOME/.aunda/radio-locks" || exit 1
+LOCK="$HOME/.aunda/radio-locks/$PHY.lock"
+[ ! -L "$LOCK" ] || { echo ERROR=invalid_radio_lock; exit 1; }
+exec 9>"$LOCK" || exit 1
+flock -n 9 || { echo ERROR=radio_busy; exit 1; }
+ORIG_TYPE=$(iw dev "$IFACE" info 2>/dev/null | awk '$1=="type"{print $2}')
+[ -n "$ORIG_TYPE" ] || { echo ERROR=adapter_unavailable; exit 1; }
+ORIG_UP=0; ip -o link show dev "$IFACE" | grep -qE '<([^>]*,)?UP(,|>)' && ORIG_UP=1
+ORIG_FREQ=$(iw dev "$IFACE" info 2>/dev/null | awk '/channel/{gsub(/[()]/,"",$3); print $3; exit}')
+ORIG_POWER=$(iw dev "$IFACE" get power_save 2>/dev/null | awk '/Power save:/{print $3}')
+MON=""; DJOB=""; RADIO_CHANGED=0
+radio_cleanup() {
+  trap '' TERM INT HUP
+  if [ "$RADIO_CHANGED" != 1 ]; then echo CLEANUP=not_needed; return; fi
+  [ -z "$DJOB" ] || { kill "$DJOB" 2>/dev/null; wait "$DJOB" 2>/dev/null; }
+  [ -z "$MON" ] || sudo -n airmon-ng stop "$MON" >/dev/null 2>&1
+  sudo -n ip link set dev "$IFACE" down >/dev/null 2>&1
+  sudo -n iw dev "$IFACE" set type "$ORIG_TYPE" >/dev/null 2>&1
+  if [ "$ORIG_UP" = 1 ]; then sudo -n ip link set dev "$IFACE" up >/dev/null 2>&1; fi
+  [ -z "$ORIG_FREQ" ] || [ "$ORIG_TYPE" != monitor ] || sudo -n iw dev "$IFACE" set freq "$ORIG_FREQ" >/dev/null 2>&1
+  [ -z "$ORIG_POWER" ] || sudo -n iw dev "$IFACE" set power_save "$ORIG_POWER" >/dev/null 2>&1
+  RESTORED=$(iw dev "$IFACE" info 2>/dev/null | awk '$1=="type"{print $2}')
+  RESTORED_UP=0; ip -o link show dev "$IFACE" 2>/dev/null | grep -qE '<([^>]*,)?UP(,|>)' && RESTORED_UP=1
+  if [ "$RESTORED" = "$ORIG_TYPE" ] && [ "$RESTORED_UP" = "$ORIG_UP" ]; then echo CLEANUP=ok; else echo CLEANUP=failed; fi
+}
+trap radio_cleanup EXIT
+trap 'echo STOPPED=yes; exit 130' TERM INT HUP
+'''
+
+
+def _guard_radio_script(script):
+    script = script.replace('\nsudo -n airmon-ng stop "$MON" >/dev/null 2>&1\n', '\n')
+    script = script.replace('mkdir -p "$(dirname "$OUT")"', _radio_guard_script() + '\nmkdir -p "$(dirname "$OUT")"', 1)
+    script = script.replace('MON=$(iw dev | awk \'/Interface/{i=$2}/type monitor/{print i}\' | head -1)',
+                            r'''MON=$(iw dev | awk -v phy="${PHY#phy}" '/^phy#/{p=substr($1,5)} /Interface/{i=$2} p==phy && /type monitor/{print i; exit}')''')
+    script = script.replace('sudo -n airmon-ng start "$IFACE"', 'RADIO_CHANGED=1\nsudo -n airmon-ng start "$IFACE"')
+    script = script.replace('timeout -k 5 "$DUR" sudo -n hcxdumptool', 'RADIO_CHANGED=1\ntimeout -k 5 "$DUR" sudo -n hcxdumptool')
+    # EXIT cleanup runs for normal completion, errors and cancellation.
+    return script
+
+
 def _capture_script(iface, bssid, channel, out, duration, deauth, client):
     """Bounded, self-terminating capture (the design lesson from one-shot SSH: wrap airodump in
     `timeout` so it ends and writes its file). Monitor on -> optional channel probe -> targeted
@@ -732,10 +794,10 @@ echo "DONE"
 
 
 def _pmkid_script(iface, bssid, channel, out, duration):
-    """Clientless PMKID capture with hcxdumptool (7.x): the adapter associates to the AP itself and
-    grabs the PMKID from M1 — no connected client needed. A compiled BPF filter restricts it to the
-    ONE authorized BSSID (hcxdumptool otherwise hits every AP in range = out of scope). hcxdumptool
-    manages the interface itself, so we do NOT pre-set monitor/power_save here. Convert to .22000."""
+    """PMKID-only active capture, requiring a target filter and backend controls.
+    Disassociation and rogue-client responses are explicitly disabled. The caller
+    applies the shared PHY lock and restoration guard before executing this script.
+    """
     # band suffix is mandatory in hcxdumptool 7.x: 2.4 GHz = 'a', 5 GHz = 'b'; unknown -> all freqs.
     try:
         c = int(channel)
@@ -746,12 +808,25 @@ def _pmkid_script(iface, bssid, channel, out, duration):
 set +e
 IFACE=@IFACE@; BSSID=@BSSID@; OUT=@OUT@; DUR=@DUR@; CHOPT="@CHOPT@"
 mkdir -p "$(dirname "$OUT")"
+for CMD in hcxdumptool hcxpcapngtool timeout iw ip; do
+  command -v "$CMD" >/dev/null || { echo ERROR=missing_dependency; echo "DEPENDENCY=$CMD"; exit 1; }
+done
+if iw dev "$IFACE" link 2>/dev/null | grep -q '^Connected to'; then
+  echo ERROR=adapter_connected; exit 1
+fi
+HELP=$(hcxdumptool -h 2>&1; hcxdumptool --help 2>&1)
+for OPT in --bpfc --bpf --disable_disassociation --m2max --associationmax --proberesponsetx; do
+  printf '%s' "$HELP" | grep -q -- "$OPT" || { echo ERROR=unsupported_backend; echo "MISSING_OPTION=$OPT"; exit 1; }
+done
+hcxdumptool --version 2>/dev/null | head -1 | sed 's/^/BACKEND_VERSION=/'
 MAC=$(printf '%s' "$BSSID" | tr -d ':' | tr 'A-F' 'a-f')
-hcxdumptool --bpfc="wlan addr3 $MAC" > "$OUT.bpf" 2>/dev/null
-BPFOPT=""; [ -s "$OUT.bpf" ] && BPFOPT="--bpf=$OUT.bpf"
-timeout -k 5 "$DUR" sudo -n hcxdumptool -i "$IFACE" $CHOPT $BPFOPT -w "$OUT.pcapng" -t 5 >/dev/null 2>&1
+if ! hcxdumptool --bpfc="wlan addr3 $MAC" > "$OUT.bpf" 2>"$OUT.filter.log" || [ ! -s "$OUT.bpf" ]; then
+  echo ERROR=target_filter_failed; exit 1
+fi
+echo PROFILE=pmkid_only
+timeout -k 5 "$DUR" sudo -n hcxdumptool -i "$IFACE" $CHOPT --bpf="$OUT.bpf" --disable_disassociation --m2max=0 --proberesponsetx=0 --associationmax=1 -w "$OUT.pcapng" -t 5 >"$OUT.backend.log" 2>&1
 echo "RC=$?"
-hcxpcapngtool -o "$OUT.22000" "$OUT.pcapng" >/dev/null 2>&1
+hcxpcapngtool -o "$OUT.22000" "$OUT.pcapng" >"$OUT.convert.log" 2>&1
 if [ -s "$OUT.22000" ]; then
   echo "HASH22000=yes"
   grep -qiE '^WPA\*01' "$OUT.22000" && echo "PMKID=yes" || echo "PMKID=no"
@@ -828,9 +903,9 @@ def _scan_aps(ctx, iface, duration=20):
     """Scan the air and return every AP seen as [{bssid, channel, essid}] (or None if monitor mode
     could not start). The one place a neighbourhood scan happens; callers filter it."""
     out = f"{_WIFI_CAP_DIR}/scan-{uuid.uuid4().hex[:8]}"
-    proc = _ssh_exec(ctx, _scan_script(iface, out, duration), duration + 60)
+    proc = _ssh_exec(ctx, _guard_radio_script(_scan_script(iface, out, duration)), duration + 60)
     sout = proc.stdout or ""
-    if "MON=NONE" in sout:
+    if "MON=NONE" in sout or re.search(r'^ERROR=', sout, re.M):
         return None, sout
     csv = sout.split("CSV_BEGIN", 1)[-1].split("CSV_END", 1)[0] if "CSV_BEGIN" in sout else ""
     return _parse_ap_csv(csv), sout
@@ -888,7 +963,8 @@ def _cap_launch_script(out, script):
     stalls the gateway event loop). Its key=value stdout goes to <out>.stdout; a final marker and
     the process-alive check let wifi_capture(action='status') tell running from done."""
     jq = shlex.quote(out)
-    body = script + '\necho __CAP_DONE__\n'
+    # Marker follows the subshell's EXIT cleanup, including early failures.
+    body = "trap ':' TERM INT HUP\n(\n" + script + '\n)\necho __CAP_DONE__\n'
     return ("set +e\n"
             f"mkdir -p {shlex.quote(_WIFI_CAP_DIR)}\n"
             f"cat > {jq}.sh <<'AUNDA_CAP_EOF'\n{body}\nAUNDA_CAP_EOF\n"
@@ -920,6 +996,8 @@ def _capture_finish(ctx, run_id, session_id, out, sout, meta):
     chan = meta.get("chan")
     iface = meta.get("iface", "wlan0")
     mode = meta.get("mode")
+    diagnostics = dict(line.split("=", 1) for line in sout.splitlines() if "=" in line
+                       and line.split("=", 1)[0] in ("ERROR", "CLEANUP", "STOPPED", "BACKEND_VERSION", "RC"))
 
     if method == "pmkid":
         p = dict(line.split("=", 1) for line in sout.splitlines()
@@ -933,6 +1011,18 @@ def _capture_finish(ctx, run_id, session_id, out, sout, meta):
                   "pmkid_captured": pmkid, "handshake_captured": False, "hash22000_ready": hash_ok,
                   "capture_pcapng": f"{out}.pcapng", "capture_22000": f"{out}.22000" if hash_ok else None,
                   "ts": time.time(), "raw_tail": sout.strip()[-400:]}
+        record.update(cleanup=diagnostics.get("CLEANUP", "unknown"),
+                      backend_version=diagnostics.get("BACKEND_VERSION"),
+                      returncode=diagnostics.get("RC"),
+                      state=("interrupted" if "__CAP_DONE__" not in sout else
+                             "canceled" if diagnostics.get("STOPPED") == "yes" else "finished"))
+        if diagnostics.get("ERROR"):
+            record.update(error=diagnostics["ERROR"], state="failed", hash22000_ready=False,
+                          pmkid_captured=False, capture_22000=None)
+        elif diagnostics.get("RC") not in (None, "0", "124", "130"):
+            record.update(error="pmkid_backend_failed", state="failed")
+        if record["cleanup"] == "failed":
+            record["cleanup_warning"] = "Adapter restoration failed; inspect it before another radio job."
         if not hash_ok:
             record["warning"] = ("No suitable PMKID/EAPOL captured. Check AP security, channel and driver diagnostics; "
                                  "PMF alone does not establish PMKID availability. For confirmed WPA2-PSK, "
@@ -960,6 +1050,13 @@ def _capture_finish(ctx, run_id, session_id, out, sout, meta):
               "injection": injection, "power_save": power_save,
               "capture_cap": f"{out}-01.cap", "capture_22000": f"{out}.22000" if hash_ok else None,
               "ts": time.time(), "raw_tail": sout.strip()[-400:]}
+    record.update(cleanup=diagnostics.get("CLEANUP", "unknown"),
+                  state=("interrupted" if "__CAP_DONE__" not in sout else
+                         "canceled" if diagnostics.get("STOPPED") == "yes" else "finished"))
+    if diagnostics.get("ERROR"):
+        record.update(error=diagnostics["ERROR"], state="failed")
+    if record["cleanup"] == "failed":
+        record["cleanup_warning"] = "Adapter restoration failed; inspect it before another radio job."
     _save_artifact(ctx, session_id, record)
     _audit(ctx, {k: record[k] for k in ("ts", "run_id", "session_id", "event", "bssid", "approval",
                                         "handshake_captured", "hash22000_ready")})
@@ -1014,12 +1111,23 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         if not ok_vm:
             return json.dumps({"error": f"Kali VM unreachable — {detail}", "run_id": run_id})
         if action == "cancel":
+            stdout, alive, done = _cap_read(ctx, out)
+            if done:
+                return _capture_finish(ctx, run_id, session_id, out, stdout, _cap_meta_load(run_id) or {})
             jq = shlex.quote(out)
-            _ssh_exec(ctx, (f'PG=$(cat {jq}.pgid 2>/dev/null); if [ -n "$PG" ]; then kill -TERM -"$PG" 2>/dev/null; '
-                            f'pkill -TERM -P "$PG" 2>/dev/null; kill -TERM "$PG" 2>/dev/null; fi; echo CANCELED'), 30)
+            _ssh_exec(ctx, (f'PG=$(cat {jq}.pgid 2>/dev/null)\n'
+                            'case "$PG" in ""|*[!0-9]*) exit 1;; esac\n'
+                            '[ "$PG" -gt 1 ] || exit 1\n'
+                            f'ps -p "$PG" -o args= | grep -F -- {shlex.quote(out + ".sh")} >/dev/null || exit 1\n'
+                            'sudo -n kill -TERM -- -"$PG" 2>/dev/null || kill -TERM -"$PG" 2>/dev/null\n'
+                            'pkill -TERM -P "$PG" 2>/dev/null; kill -TERM "$PG" 2>/dev/null\n'), 30)
             _audit(ctx, {"ts": time.time(), "run_id": run_id, "session_id": session_id,
-                         "event": "wifi_capture", "status": "canceled"})
-            return json.dumps({"run_id": run_id, "state": "canceled", "message": "Capture signalled to stop."})
+                         "event": "wifi_capture", "status": "cancel_requested"})
+            stdout, alive, done = _cap_read(ctx, out)
+            if done:
+                return _capture_finish(ctx, run_id, session_id, out, stdout, _cap_meta_load(run_id) or {})
+            return json.dumps({"run_id": run_id, "state": "cancel_requested", "alive": alive,
+                               "message": "Stop requested; poll status to verify process exit and adapter cleanup."})
         stdout, alive, done = _cap_read(ctx, out)
         if not done:
             return json.dumps({"run_id": run_id, "state": "capturing", "alive": alive,
@@ -1038,7 +1146,9 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         client = (args.get("client") or "").strip()
         method = (args.get("method") or "handshake").strip().lower()
         if method not in ("handshake", "pmkid"):
-            method = "handshake"
+            raise ValueError("method must be handshake | pmkid")
+        if method == "pmkid" and (deauth or client):
+            raise ValueError("PMKID-only mode does not accept deauth or a client target")
         initial_wait = max(0, min(int(args.get("initial_wait", 20) or 0), 120))
         iface = ctx.get_config("wifi_iface", default="wlan0") or "wlan0"
         if not _is_bssid(bssid) and not essid:
@@ -1088,14 +1198,14 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
         # authorized AP. A new target, or a new/expired session, prompts again.
         if deauth:
             dkey = (session_id, bssid.lower())
-            if dkey in _deauth_approved and _autoapprove_left() > 0:
+            if dkey in _deauth_approved and _autoapprove_left() != 0:
                 mode = "auto"
             elif ask_once(synth_cmd, desc, rule_key=f"wifi_deauth:{uuid.uuid4().hex}"):
                 mode = "manual"
                 _deauth_approved.add(dkey)
             else:
                 mode = None
-        elif _autoapprove_left() > 0:
+        elif _autoapprove_left() != 0:
             mode = "auto"
         elif _autoapprove_default(ctx) and _unlock_autoapprove(ctx, session_id):
             mode = "auto"
@@ -1115,6 +1225,7 @@ def wifi_capture(ctx, args, session_id="", **kwargs):
 
         script = (_pmkid_script(iface, bssid, chan, out, duration) if method == "pmkid"
                   else _capture_script(iface, bssid, chan, out, duration, deauth, client))
+        script = _guard_radio_script(script)
         meta = {"bssid": bssid, "essid": essid, "deauth": deauth, "method": method,
                 "chan": chan, "iface": iface, "mode": mode}
         _cap_meta_save(run_id, meta)
@@ -1630,6 +1741,34 @@ def _advise_from_hints(hints):
     return rec
 
 
+def _crack_input_digest(ctx, backend, capture):
+    path = shlex.quote(capture)
+    sha = 'shasum -a 256' if backend == 'mac' else 'sha256sum'
+    validate = """LC_ALL=C awk -F'[*]' 'NF == 9 && $1 == "WPA" && ($2 == "01" || $2 == "02") && length($3) == 32 && $3 !~ /[^[:xdigit:]]/ && length($4) == 12 && $4 !~ /[^[:xdigit:]]/ && length($5) == 12 && $5 !~ /[^[:xdigit:]]/ {found=1} END {exit !found}'"""
+    result = _crack_exec(ctx, backend,
+                         f"test -s {path} && {validate} {path} && {sha} {path}", 30)
+    digest = (result.stdout or '').split()
+    if result.returncode or not digest or not re.fullmatch('[0-9a-fA-F]{64}', digest[0]):
+        raise ValueError('capture_22000 is missing, empty or invalid; no ready plan created')
+    return digest[0].lower()
+
+
+def _verified_crack_input(ctx, backend, capture, is_local):
+    """Stage existing hash evidence before offering a plan; no capture or cracking."""
+    if not capture.endswith('.22000'):
+        raise ValueError('use verified capture_22000 from wifi_capture, not raw .cap/.pcapng; verify evidence before proposing a plan')
+    if backend == 'mac' and not is_local:
+        directory = Path.home() / '.aunda' / 'evidence'
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        staged = str(directory / (uuid.uuid4().hex + '.22000'))
+        ok, reason = _scp_from_vm(ctx, capture, staged)
+        if not ok:
+            raise ValueError('hash could not be staged from the VM: ' + str(reason))
+        capture = staged
+        os.chmod(capture, 0o600)
+    return capture, _crack_input_digest(ctx, backend, capture)
+
+
 def wifi_crack(ctx, args, session_id="", **kwargs):
     """Offline-crack a captured handshake/PMKID, detached, on a chosen backend (VM=CPU or Mac=GPU).
     No radio, no root. Staged `auto` plan by default; default budget is 30 minutes; explicit unlimited must be confirmed; poll/cancel anytime."""
@@ -1653,6 +1792,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
                 ok_vm, detail = _vm_reachable(ctx)
                 if not ok_vm:
                     return json.dumps({"error": f"Kali VM unreachable — {detail}"})
+            cap, evidence_digest = _verified_crack_input(ctx, backend, cap, bool(args.get('capture_is_local')))
             rate = _backend_hashrate(ctx, backend, hashcat_bin, hc_opts)
             if not rate or rate <= 0:
                 return json.dumps({"error": "backend benchmark unavailable; no ready compute device/speed verified; do not start or install runtimes automatically",
@@ -1670,12 +1810,14 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
             rec["coverage"] = ("partial within time budget" if budget and rec.get("keyspace", 0)
                                and rec["keyspace"] / rate > budget else "only the selected candidate plan; not proof of password strength")
             start = {k: args[k] for k in ("capture", "capture_is_local", "essid", "wordlist", "rule") if k in args}
+            start.update(capture=cap, capture_is_local=(backend == 'mac'), capture_sha256=evidence_digest)
             start.update({k: rec[k] for k in ("backend", "attack", "mask", "mask_charset", "phase_order", "words",
                                              "max_runtime", "phase_runtime") if k in rec})
             rec["start_args"] = start
             rec["next"] = ("Show plan_id, remembered facts/unknowns, why, note, measured speed, eta and time budget. "
-                           "Ask the user to confirm and END THE TURN. Only after their next confirmation "
-                           "call action='start' with exactly start_args; never start in the advice turn.")
+                           "Request the native confirmation menu with this plan_id. A submitted Start answer "
+                           "is human confirmation even in this turn; do not ask again in chat. "
+                           "Only after confirmation call action='start' with exactly start_args.")
             return json.dumps(rec, ensure_ascii=False)
         except Exception as exc:
             return json.dumps({"error": str(exc)})
@@ -1737,6 +1879,8 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
             words = [w for w in re.split(r"[,\n]+", words) if w.strip()]
         extra_words = _norm_words(words)
         capture_is_local = bool(args.get("capture_is_local", False))
+        if args.get('capture_sha256') and _crack_input_digest(ctx, backend, cap) != args['capture_sha256']:
+            raise ValueError('capture changed after advice; create and confirm a fresh plan before starting')
         hashcat_bin, hc_opts, wordlist, rule = _crack_backend_setup(ctx, backend, args)
         # digit lengths: an explicit digit_len means just that length; otherwise auto tries 8-10.
         digit_lengths = [int(args["digit_len"])] if args.get("digit_len") is not None else _DEFAULT_DIGIT_LENGTHS
@@ -1930,6 +2074,8 @@ def wifi_locate(ctx, args, session_id="", **kwargs):
 # ---- registration --------------------------------------------------------------------------
 
 def register(ctx):
+    ctx.register_tool(name="wifi_mitm", toolset="aunda", schema=_mitm.SCHEMA,
+                      handler=lambda args, **kw: wifi_mitm(ctx, args, **kw))
     ctx.register_tool(
         name="aunda_vm_run", toolset="aunda",
         schema={"name": "aunda_vm_run",
@@ -1985,14 +2131,13 @@ def register(ctx):
                     "action": {"type": "string", "enum": ["start", "status", "cancel"], "default": "start", "description": "start a capture (default) | poll it | stop it. Capture runs DETACHED in the VM so it never stalls the gateway; action='start' returns a run_id (and a fast result if it finishes within initial_wait), then poll with action='status'"},
                     "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
                     "initial_wait": {"type": "integer", "minimum": 0, "maximum": 120, "default": 20, "description": "seconds to wait in the start call for a fast finish before returning 'capturing'"},
-                    "method": {"type": "string", "enum": ["handshake", "pmkid"], "default": "handshake", "description": "'handshake' = capture the 4-way handshake (needs a CLIENT connected; use deauth to force a reconnect). 'pmkid' = CLIENTLESS: hcxdumptool associates to the AP itself and grabs the PMKID — no client needed, no deauth — but only works if the AP exposes a PMKID (many WPA2 home routers do; WPA3/PMF/PMKID-disabled do not). ASK the user which method before capturing"},
+                    "method": {"type": "string", "enum": ["handshake", "pmkid"], "default": "handshake", "description": "handshake observes a WPA2-PSK client connection/reconnect. pmkid makes bounded active requests without a pre-existing client; requires backend controls to disable disassociation/rogue-client responses and a valid exact-target BPF filter. Support depends on AP/security; PMF alone does not determine PMKID availability. A connected adapter, unsupported backend or missing filter stops the job. Agree on the method before starting; never escalate automatically."},
                     "bssid": {"type": "string", "description": "target AP MAC AA:BB:CC:DD:EE:FF (must be in wifi-scope). Optional IF you pass `essid` — then the tool resolves the BSSID by scanning. A user-typed 'Name:MAC' is not proof of the real BSSID"},
                     "essid": {"type": "string", "description": "target network name; must be in wifi-scope. If given without a valid bssid, the tool scans and resolves it to the real BSSID + channel"},
                     "channel": {"type": "integer", "description": "AP channel; omit to auto-detect"},
                     "duration": {"type": "integer", "minimum": 15, "maximum": 600, "default": 90, "description": "capture seconds"},
                     "deauth": {"type": "boolean", "default": False, "description": "handshake method only: send deauth frames to force a connected client to reconnect (disruptive; needs fresh approval)"},
                     "client": {"type": "string", "description": "optional specific client MAC to deauth (default: broadcast)"}},
-                    "required": ["bssid"],
                     "additionalProperties": False}},
         handler=lambda args, **kw: wifi_capture(ctx, args, **kw))
     ctx.register_tool(
@@ -2011,6 +2156,7 @@ def register(ctx):
                     "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
                     "capture": {"type": "string", "description": "path to the .cap or .22000 (from wifi_capture); a VM path for backend='vm' (and for 'mac', copied out of the VM unless capture_is_local). Required for start"},
                     "capture_is_local": {"type": "boolean", "default": False, "description": "backend='mac' only: the capture path is already on the Mac, so do not copy it from the VM"},
+                    "capture_sha256": {"type": "string", "description": "Evidence fingerprint returned by advise. Preserve exactly in start_args; changed evidence requires fresh advice and confirmation."},
                     "attack": {"type": "string", "enum": ["auto", "wordlist", "rules", "mask", "combinator"], "default": "auto", "description": "auto staged plan | single mode"},
                     "essid": {"type": "string", "description": "the target network name — seeds the auto 'essid_seed' phase (base words from the name, mutated by rules). Optional; that phase is skipped if omitted"},
                     "wordlist": {"type": "string", "description": "VM path to the wordlist (default ~/wordlists/rockyou.txt); for wordlist/rules/combinator/auto"},

@@ -1,5 +1,5 @@
 name: aunda-parallels
-version: 0.1.0
+version: 0.2.0
 description: Run any Kali command inside a Parallels Kali VM over SSH (the VM-only backend that replaces Docker), with scope enforcement, per-command approval (shared with aunda_autoapprove), and the same audit log.
 provides_tools:
   - aunda_vm_run
@@ -11,6 +11,7 @@ provides_tools:
   - wifi_capture
   - wifi_crack
   - wifi_locate
+  - wifi_mitm
 config_schema:
   vm:
     type: str
@@ -28,6 +29,14 @@ config_schema:
     type: str
     default: "wlan0"
     description: monitor-mode-capable interface inside the VM (for the wifi tools)
+  mitm_iface:
+    type: str
+    default: ""
+    description: Dedicated disconnected AP-capable interface in the VM for wifi_mitm. Empty uses wifi_iface; a PHY lock prevents concurrent scan/capture/lab use.
+  mitm_psk_file:
+    type: str
+    default: ""
+    description: Absolute path IN THE VM to a mode-600 hostapd PSK file owned by the operator/root. WPA2 lab AP reads it locally; never provide the key in chat. No password is included in plans or logs. Open lab security requires an explicit plan choice.
   artifacts_dir:
     type: str
     default: ""
@@ -42,8 +51,8 @@ config_schema:
     description: On the first command that needs approval, unlock auto-approve once via the Hermes sudo-password prompt instead of asking per command. false = classic per-command approval. Scope + audit always apply; deauth still needs fresh approval.
   autoapprove_ttl:
     type: int
-    default: 180
-    description: Minutes the auto-approve window stays open after a successful sudo unlock. Longer = fewer prompts during one authorized test session (scope + audit still apply). deauth needs fresh approval the first time per target per session, then rides the window. Set lower for tighter per-command oversight.
+    default: 0
+    description: Minutes auto-approve stays open after sudo unlock; 0 (default) stays unlocked until explicitly switched off, including across Hermes restarts. Scope and audit still apply; deauth needs approval once per target per session.
   crack_phase_order:
     type: str
     default: "wordlist,rules,essid_seed,digits,phone_th,vendor,lower,loweralnum,combinator"

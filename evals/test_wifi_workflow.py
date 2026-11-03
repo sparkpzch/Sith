@@ -4,6 +4,7 @@ No radio, VM, hashcat, credentials or real password capture is used.
 """
 import importlib.util
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -24,9 +25,36 @@ ap = module("wifi_advisor", "plugins/aunda-parallels/__init__.py")
 
 
 class Advice(unittest.TestCase):
+    def test_real_capture_preflight_rejects_raw_missing_empty_and_html_before_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / 'capture.cap'
+            bad = Path(tmp) / 'bad.22000'
+            bad.write_text('<html>not a handshake</html>')
+            for path in (raw, bad, Path(tmp) / 'missing.22000'):
+                with mock.patch.object(ap, '_crack_backend_setup', return_value=('hashcat', '', 'words', 'rules')), mock.patch.object(ap, '_backend_hashrate') as benchmark:
+                    result = json.loads(ap.wifi_crack(None, {'action': 'advise', 'capture': str(path), 'capture_is_local': True}))
+                self.assertIn('error', result)
+                self.assertNotIn('plan_id', result)
+                benchmark.assert_not_called()
+
+    def test_capture_is_fingerprinted_before_confirmation_and_changes_block_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'owned.22000'
+            path.write_text('WPA*01*' + '0' * 32 + '*001122334455*667788990011*4c6162***\n')
+            with mock.patch.object(ap, '_crack_backend_setup', return_value=('hashcat', '', 'words', 'rules')), mock.patch.object(ap, '_backend_hashrate', return_value=1000):
+                plan = json.loads(ap.wifi_crack(None, {'action': 'advise', 'capture': str(path), 'capture_is_local': True, 'hints': {'length': 9, 'charset': ['lower', 'digit']}}))
+            self.assertEqual(set(re.findall(r'\?.', plan['mask_charset'])), {'?d', '?l'})
+            self.assertEqual(len(plan['start_args']['capture_sha256']), 64)
+            path.write_text(path.read_text().replace('0' * 32, '1' * 32))
+            with mock.patch.object(ap, '_crack_launch_script') as launch:
+                result = json.loads(ap.wifi_crack(None, {'action': 'start', **plan['start_args']}))
+            self.assertIn('changed after advice', result['error'])
+            launch.assert_not_called()
+
     def advise(self, **args):
         with mock.patch.object(ap, "_crack_backend_setup", return_value=("hashcat", "", "words", "rules")), \
-             mock.patch.object(ap, "_backend_hashrate", return_value=1000):
+             mock.patch.object(ap, "_backend_hashrate", return_value=1000), \
+             mock.patch.object(ap, "_verified_crack_input", return_value=("/tmp/owned.22000", "a" * 64)):
             return json.loads(ap.wifi_crack(None, {"action": "advise", "capture": "/tmp/owned.22000", **args}))
 
     def test_plan_carries_measured_speed_bounded_budget_and_exact_start_arguments(self):
@@ -67,7 +95,8 @@ class Advice(unittest.TestCase):
 
     def test_failed_backend_benchmark_does_not_produce_a_start_plan(self):
         with mock.patch.object(ap, "_crack_backend_setup", return_value=("hashcat", "", "words", "rules")), \
-             mock.patch.object(ap, "_backend_hashrate", return_value=None):
+             mock.patch.object(ap, "_backend_hashrate", return_value=None), \
+             mock.patch.object(ap, "_verified_crack_input", return_value=("/tmp/owned.22000", "a" * 64)):
             plan = json.loads(ap.wifi_crack(None, {"action": "advise", "capture": "/tmp/owned.22000"}))
         self.assertFalse(plan["backend_ready"])
         self.assertNotIn("start_args", plan)
@@ -118,26 +147,10 @@ class HumanPlanGate(unittest.TestCase):
     def tool(self, action, **args):
         return self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="wifi", args={"action": action, **args})
 
-    def complete_menu(self, unknown=False):
-        self.assertEqual(self.tool("advise")["action"], "block")
-        offered = self.g.on_pre_tool_call(tool_name="clarify", session_id="wifi", args={"questions": [
-            {"question": "รหัสผ่าน Wi-Fi มีกี่ตัวครับ?"}]})
-        self.assertEqual(offered["action"], "modify")
-        responses = []
-        for q in offered["args"]["questions"]:
-            key = next(k for k, v in self.g.wifi_form.QUESTIONS.items() if v["question"] == q["question"])
-            answer = {"length": "8 ตัว", "charset": ["ตัวเลข 0–9"], "budget": "30 นาที"}.get(key, "ไม่ทราบ")
-            if unknown and key != "budget":
-                answer = ["ไม่ทราบ"] if key == "charset" else "ไม่ทราบ"
-            responses.append({"question": q["question"], "status": "answered", "user_response": answer})
-        self.g.on_post_tool_call(tool_name="clarify", session_id="wifi", args=offered["args"],
-                                 result=json.dumps({"outcome": "submitted", "responses": responses}))
-
     def plan(self):
         self.turn("8 ตัว", [{"role": "assistant", "content": "รหัสผ่านมีกี่ตัวครับ?"}])
-        self.complete_menu()
         revised = self.tool("advise", hints={"length": 8})
-        self.assertEqual(revised["action"], "modify")
+        self.assertIsNone(revised)
         self.g.on_post_tool_call(tool_name="wifi_crack", session_id="wifi", args={"action": "advise"},
                                  result=json.dumps({"plan_id": "a1b2c3d4", "start_args": self.args}))
 
@@ -145,20 +158,14 @@ class HumanPlanGate(unittest.TestCase):
         self.turn(text, [{"role": "user", "content": "8 ตัว"},
                          {"role": "assistant", "content": "แผน a1b2c3d4: 30 นาที เริ่มไหมครับ?" if shown else "เริ่มไหมครับ?"}])
 
-    def test_start_requires_interview_advice_and_confirmation(self):
+    def test_start_requires_advice_and_confirmation(self):
         self.turn("Hack WiFi")
-        self.assertEqual(self.tool("advise")["action"], "block")
+        self.assertIsNone(self.tool("advise"))
         self.assertEqual(self.tool("start", **self.args)["action"], "block")
         self.plan()
         self.assertEqual(self.tool("start", **self.args)["action"], "block")
         self.confirm()
         self.assertIsNone(self.tool("start", **self.args))
-
-    def test_unknown_answer_completes_interview_without_guessing(self):
-        self.turn("ไม่รู้ครับ")
-        self.complete_menu(unknown=True)
-        modified = self.tool("advise", hints={})
-        self.assertEqual(modified["args"]["hints"], {})
 
     def test_unshown_plan_or_changed_instructions_do_not_approve(self):
         self.plan()
@@ -195,137 +202,124 @@ class HumanPlanGate(unittest.TestCase):
             self.assertEqual(self.tool("start", **self.args)["action"], "block")
 
 
-class ArrowKeyInterview(unittest.TestCase):
+class DialogueFreedom(unittest.TestCase):
     def setUp(self):
-        self.g = module("wifi_menu_guard", "plugins/sith-guard/__init__.py")
+        self.g = module("free_wifi_guard", "plugins/sith-guard/__init__.py")
         self.g.install_problem = lambda: ""
         self.g._set_label = lambda *a: None
-        self.g.on_pre_llm_call(session_id="menus", user_message="Hack Wifi", conversation_history=[])
-        self.st = self.g._st("menus")
+        self.g.on_pre_llm_call(session_id="free", user_message="Hack WiFi", conversation_history=[])
+        self.st = self.g._st("free")
 
-    def menu(self, questions=None):
-        return self.g.on_pre_tool_call(tool_name="clarify", session_id="menus", args={"questions": questions or [
-            {"question": "รหัสผ่าน Wi-Fi มีกี่ตัวครับ?", "choices": ["8 ตัว"]}]})
+    def ask(self, question="รหัสผ่านใช้ตัวเล็กกับเลขไหม", **kw):
+        args = {"questions": [{"question": question, "choices": ["ใช่", "ไม่ทราบ"]}]}
+        result = self.g.on_pre_tool_call(tool_name="clarify", session_id="free", args=args, **kw)
+        self.assertEqual(result, {"action": "modify", "args": args})
+        return args
 
-    def reply(self, menu, values=None, outcome="submitted", only=None):
-        values = values or {}
-        responses = []
-        for q in menu["args"]["questions"]:
-            key = next((k for k, v in self.g.wifi_form.QUESTIONS.items() if v["question"] == q["question"]), "generic")
-            raw = values.get(key, {"length": "8 ตัว", "charset": ["ตัวเลข 0–9"], "budget": "30 นาที"}.get(key, "ไม่ทราบ"))
-            responses.append({"question": q["question"], "status": "unanswered" if only and key not in only else "answered",
-                              "user_response": None if only and key not in only else raw})
-        data = {"outcome": outcome, "responses": responses}
-        self.g.on_post_tool_call(tool_name="clarify", session_id="menus", args=menu["args"], result=json.dumps(data))
-        return data
+    def test_old_pause_and_hold_state_never_blocks_questions_or_advice(self):
+        self.st.update(wifi_ui_paused=True, wifi_hold=True, wifi_form={"paused": True}, wifi_ui_waiting="old", wifi_menu={"kind": "interview"})
+        # Old in-memory dialog flags are ignored, including an obsolete interview menu.
+        for _ in range(25):
+            self.ask()
+        args = {"action": "advise", "hints": {"length": 9, "charset": ["lower", "digit"]}, "max_runtime": 900}
+        self.assertIsNone(self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="free", args=args))
+        self.assertEqual(args["hints"]["charset"], ["lower", "digit"])
 
-    def prepare_plan(self):
-        self.reply(self.menu())
-        self.start = {"capture": "/tmp/fixture.22000", "backend": "mac", "attack": "mask", "mask": "?d" * 8,
-                      "max_runtime": 1800, "phase_runtime": 600}
-        self.g.on_post_tool_call(tool_name="wifi_crack", session_id="menus", args={"action": "advise"},
-                                 result={"plan_id": "deadbeef", "start_args": self.start, "eta": "~1h"})
-        return self.menu([{"question": "เริ่มตามแผน deadbeef ไหมครับ?", "choices": ["เริ่ม", "หยุด"]}])
+    def test_cancel_timeout_and_partial_answer_do_not_create_dialog_locks(self):
+        for outcome in ("cancelled", "timed_out", "undelivered", "submitted"):
+            args = self.ask()
+            self.g.on_post_tool_call(tool_name="clarify", session_id="free", args=args, result={"outcome": outcome, "responses": [{"question": args["questions"][0]["question"], "status": "unanswered", "user_response": None}]})
+            self.ask()
+        self.assertNotIn("wifi_ui_paused", self.st)
+        self.assertNotIn("wifi_form", self.st)
 
-    def test_native_form_has_all_remaining_fields_and_supported_limits(self):
-        self.st["clarify"], self.st["choice"] = 1, "claude"  # old coding guard used to stop the next Wi-Fi question
-        menu = self.menu()
-        self.assertEqual(menu["action"], "modify")
-        self.assertEqual(len(menu["args"]["questions"]), 5)
-        for question in menu["args"]["questions"]:
-            self.assertLessEqual(len(question["choices"]), 4)
-        self.assertTrue(menu["args"]["questions"][1]["multi_select"])
+    def plan(self):
+        args = {"capture": "/tmp/proof.22000", "capture_sha256": "a" * 64, "backend": "mac", "capture_is_local": True, "max_runtime": 900}
+        self.g.on_post_tool_call(tool_name="wifi_crack", session_id="free", args={"action": "advise"}, result={"plan_id": "abc123", "start_args": args})
+        return args
 
-    def test_completed_form_supplies_exact_answers_and_budget_without_another_chat_message(self):
-        data = self.reply(self.menu(), {"prefix": "Demo", "suffix": "19", "budget": "15 นาที"})
-        self.assertTrue(self.st["wifi_interview"])
-        changed = self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="menus", args={
-            "action": "advise", "capture": "/tmp/fixture.22000", "hints": {"length": 63}, "max_runtime": 0})
-        self.assertEqual(changed["args"]["hints"], {"length": 8, "charset": ["digit"], "prefix": "Demo", "suffix": "19"})
-        self.assertEqual(changed["args"]["max_runtime"], 900)
-        transformed = json.loads(self.g.on_transform_tool_result(tool_name="clarify", session_id="menus", result=data))
-        self.assertIn("Continue", transformed["sith_workflow_next"])
-        self.assertNotIn("เริ่ม", transformed.get("user_response", ""))
+    def confirm(self, answer, call_id="confirm-1"):
+        menu = self.g.on_pre_tool_call(tool_name="clarify", session_id="free", args={"questions": [{"question": "เริ่มตามแผน abc123"}]}, tool_call_id=call_id)
+        q = menu["args"]["questions"][0]["question"].strip()
+        self.g.on_post_tool_call(tool_name="clarify", session_id="free", tool_call_id=call_id, result={"outcome": "submitted", "responses": [{"question": q, "status": "answered", "user_response": answer}]})
 
-    def test_first_answer_does_not_finish_the_interview_and_is_not_asked_again(self):
-        self.reply(self.menu(), only={"length"})
-        self.assertFalse(self.st["wifi_interview"])
-        remaining = self.menu()["args"]["questions"]
-        self.assertEqual(len(remaining), 4)
-        self.assertNotIn(self.g.wifi_form.QUESTIONS["length"]["question"], [q["question"] for q in remaining])
+    def test_keep_or_cancel_revokes_execution_only_and_can_confirm_again(self):
+        for answer in ("เก็บแผนไว้ก่อน", "ยกเลิก"):
+            args = self.plan()
+            self.confirm(answer)
+            self.assertEqual(self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="free", args={"action": "start", **args})["action"], "block")
+            self.ask()
+            self.confirm("เริ่มตามแผนนี้", "confirm-2")
+            self.assertIsNone(self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="free", args={"action": "start", **args}))
+            self.assertEqual(self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="free", args={"action": "start", **args, "max_runtime": 0})["action"], "block")
 
-    def test_cancel_preserves_partial_answers_and_waits_for_explicit_resume(self):
-        self.reply(self.menu(), only={"length"}, outcome="cancelled")
-        self.assertEqual(self.menu()["action"], "block")
-        self.assertFalse(self.st["wifi_interview"])
-        self.g.on_pre_llm_call(session_id="menus", user_message="ต่อ", conversation_history=[])
-        self.assertEqual(len(self.menu()["args"]["questions"]), 4)
+    def test_unrelated_and_late_results_cannot_consume_confirmation(self):
+        self.plan()
+        self.g.on_pre_tool_call(tool_name="clarify", session_id="free", args={"questions": [{"question": "เริ่มตามแผน abc123"}]}, tool_call_id="pending")
+        q = self.st["wifi_menu"]["question"]
+        self.g.on_post_tool_call(tool_name="clarify", session_id="free", tool_call_id="old", result={"outcome": "submitted", "responses": [{"question": q, "status": "answered", "user_response": "เริ่มตามแผนนี้"}]})
+        self.assertFalse(self.st["wifi_approved"])
+        self.assertIn("wifi_menu", self.st)
 
-    def test_unknown_and_skipped_fields_are_not_invented(self):
-        menu = self.menu()
-        data = {"outcome": "submitted", "responses": [
-            {"question": q["question"], "status": "skipped", "user_response": None}
-            for q in menu["args"]["questions"]]}
-        self.g.on_post_tool_call(tool_name="clarify", session_id="menus", args=menu["args"], result=data)
-        self.assertTrue(self.st["wifi_interview"])
-        self.assertEqual(self.g.wifi_form.advice(self.st["wifi_form"]), {"hints": {}, "max_runtime": 1800})
-        self.assertFalse(self.st.get("wifi_approved", False))
+    def test_normal_form_is_not_replaced_or_reinterpreted(self):
+        args = self.ask()
+        data = {"outcome": "submitted", "responses": [{"question": args["questions"][0]["question"], "status": "answered", "user_response": "ตัวเล็ก+เลข"}]}
+        self.g.on_post_tool_call(tool_name="clarify", session_id="free", args=args, result=data)
+        self.assertIsNone(self.g.on_transform_tool_result(tool_name="clarify", session_id="free", result=data))
+        self.assertNotIn("wifi_form", self.st)
 
-    def test_invalid_answer_reasks_only_the_invalid_field(self):
-        self.reply(self.menu(), {"length": "4 ตัว"})
-        self.assertFalse(self.st["wifi_interview"])
-        menu = self.menu()
-        self.assertEqual(len(menu["args"]["questions"]), 1)
-        self.assertEqual(menu["args"]["questions"][0]["question"], self.g.wifi_form.QUESTIONS["length"]["question"])
+    def test_other_workflow_question_limit_is_unchanged(self):
+        self.st['wifi_active'] = False
+        args = {'questions': [{'question': 'รูปแบบรายงาน?', 'choices': ['สั้น', 'ยาว']}]}
+        self.assertIsNone(self.g.on_pre_tool_call(tool_name='clarify', session_id='free', args=args))
+        self.assertEqual(self.g.on_pre_tool_call(tool_name='clarify', session_id='free', args=args)['action'], 'block')
 
-    def test_preprovided_range_is_preserved_not_reduced_to_maximum(self):
-        self.st["wifi_user_message"] = 'รหัส Wi-Fi 8-12 ตัว ตัวเลขล้วน'
-        self.menu()
-        self.assertEqual(self.g.wifi_form.advice(self.st["wifi_form"])["hints"], {
-            "length_min": 8, "length_max": 12, "charset": ["digit"]})
+    def test_old_chat_pause_errors_do_not_restore_dialog_locks(self):
+        result = self.g.on_pre_llm_call(session_id='resumed', user_message='ทำต่อได้เลย', conversation_history=[
+            {'role': 'tool', 'name': 'wifi_crack', 'content': '{"error":"previously cancelled; resume required"}'}])
+        self.assertIn('locks have been REMOVED', result['context'])
+        args = {'questions': [{'question': 'ต้องการปรับส่วนไหนครับ?'}]}
+        self.assertEqual(self.g.on_pre_tool_call(tool_name='clarify', session_id='resumed', args=args), {'action': 'modify', 'args': args})
 
-    def test_distinct_wifi_menus_can_follow_a_human_answer_in_one_turn(self):
-        first = self.menu([{"question": "เลือก AP ครับ", "choices": ["Lab", "Cancel"]}])
-        self.reply(first, {"generic": "Lab"})
-        second = self.menu([{"question": "เลือกวิธี capture ครับ", "choices": ["Passive", "Cancel"]}])
-        self.assertEqual(second["action"], "modify")
-        self.reply(second, {"generic": "Passive"})
-        self.assertEqual(self.menu(first["args"]["questions"])["action"], "block")
+    def test_all_aps_remain_available_as_presentation_only(self):
+        self.g.on_post_tool_call(tool_name="wifi_scan", session_id="free", result={"options": [{"essid": "lab", "bssid": f"00:11:22:33:44:{i:02x}"} for i in range(40)]})
+        with mock.patch.object(self.g.wifi_form, "install_ap_picker", return_value=True):
+            menu = self.g.on_pre_tool_call(tool_name="clarify", session_id="free", args={"questions": [{"question": "เลือก AP"}]})
+        self.assertEqual(len(menu["args"]["questions"][0]["choices"]), 40)
+        self.assertNotIn("wifi_ap_pending", self.st)
 
-    def test_native_plan_confirmation_starts_without_a_second_typed_confirmation(self):
-        menu = self.prepare_plan()
-        self.assertIn("deadbeef", menu["args"]["questions"][0]["question"])
-        self.assertIn("1800", menu["args"]["questions"][0]["question"])
-        self.assertEqual(self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="menus",
-                                               args={"action": "start", **self.start})["action"], "block")
-        data = self.reply(menu, {"generic": "เริ่มตามแผนนี้"})
-        self.assertTrue(self.st["wifi_approved"])
-        self.assertIsNone(self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="menus",
-                                                args={"action": "start", **self.start}))
-        next_step = json.loads(self.g.on_transform_tool_result(tool_name="clarify", session_id="menus", result=data))["sith_workflow_next"]
-        self.assertIn("do not ask", next_step)
 
-    def test_plan_cancel_timeout_or_keep_does_not_restart_the_plan(self):
-        for answer, outcome in (("ยกเลิก", "submitted"), ("เก็บแผนไว้ก่อน", "submitted"), ("เริ่มตามแผนนี้", "timed_out")):
-            with self.subTest(answer=answer, outcome=outcome):
-                self.setUp()
-                menu = self.prepare_plan()
-                self.reply(menu, {"generic": answer}, outcome=outcome)
-                self.assertFalse(self.st["wifi_approved"])
-                self.assertEqual(self.g.on_pre_tool_call(tool_name="wifi_crack", session_id="menus", args={"action": "advise"})["action"], "block")
-
-    def test_parallel_native_questionnaires_are_blocked_until_human_answers(self):
-        menu = self.menu()
-        self.assertEqual(menu["action"], "modify")
-        self.assertEqual(self.menu()["action"], "block")
-        self.reply(menu)
-        self.assertTrue(self.st["wifi_interview"])
-
-    def test_non_wifi_clarify_loop_guard_stays_in_place(self):
-        self.st["wifi_active"] = False
-        question = {"questions": [{"question": "รูปแบบรายงาน?", "choices": ["สั้น", "ยาว"]}]}
-        self.assertIsNone(self.g.on_pre_tool_call(tool_name="clarify", session_id="menus", args=question))
-        self.assertEqual(self.g.on_pre_tool_call(tool_name="clarify", session_id="menus", args=question)["action"], "block")
+class WifiNativePicker(unittest.TestCase):
+    def test_real_host_normalization_keeps_all_scan_choices_only(self):
+        # Exercise the installed host's actual validator/result functions without importing
+        # its tool registry, model stack or any credential/radio modules.
+        import ast
+        import types
+        path = Path.home() / ".hermes/hermes-agent/tools/clarify_tool.py"
+        if not path.is_file():
+            self.skipTest("Hermes host source not installed")
+        names = {"mark_recommended", "strip_recommended", "_normalize_questions", "_clean_answer", "_response_status", "_result"}
+        tree = ast.parse(path.read_text())
+        selected = [n for n in tree.body if isinstance(n, ast.Assign) or isinstance(n, ast.FunctionDef) and n.name in names]
+        tree.body = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)] + selected
+        host = types.SimpleNamespace()
+        host.__dict__["json"] = json
+        exec(compile(ast.fix_missing_locations(tree), str(path), "exec"), host.__dict__)
+        form = module("picker_form", "plugins/sith-guard/wifi_interview.py")
+        question, _ = form.ap_question([{"bssid": f"00:11:22:33:44:{i:02x}", "essid": "lab"} for i in range(80)])
+        original_max = host.MAX_CHOICES
+        form.install_ap_picker(host)
+        form.install_ap_picker(host)  # plugin reload remains idempotent
+        normalized, error = host._normalize_questions([question])
+        self.assertIsNone(error)
+        self.assertEqual(len(normalized[0]["choices_offered"]), 80)
+        reply = json.loads(host._result(normalized, {"answers": {"q0": question["choices"][-1]}, "outcome": "submitted"}))
+        self.assertEqual(reply["responses"][0]["user_response"], question["choices"][-1])
+        normal, _ = host._normalize_questions([{"question": "ordinary", "choices": list("abcdefgh")}])
+        self.assertEqual(len(normal[0]["choices"]), original_max)
+        altered = {**question, "choices": question["choices"][:-1]}
+        self.assertIsNotNone(host._normalize_questions([altered])[1])
+        self.assertEqual(host.MAX_CHOICES, original_max)
 
 
 if __name__ == "__main__":

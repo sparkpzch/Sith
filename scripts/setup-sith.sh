@@ -70,12 +70,13 @@ done
 AUNDA_ENV="$ROOT/config/aunda.env"
 AUNDA_ARTIFACTS=""; AUNDA_SCOPE=""; AUNDA_AUTOAPPROVE_TTL=""
 AUNDA_PARALLELS_VM=""; AUNDA_PARALLELS_SSH=""; AUNDA_PARALLELS_SSH_KEY=""; AUNDA_WIFI_IFACE=""
+AUNDA_MITM_IFACE=""; AUNDA_MITM_PSK_FILE=""
 # shellcheck disable=SC1090
 [[ -f "$AUNDA_ENV" ]] && source "$AUNDA_ENV"
 # Host-side Aunda helpers (auto-approve token, cve_lookup, external-data mode) + the workflow
 # plugin — always on. Live commands run in the Parallels Kali VM (aunda-parallels, below).
 hermes config set plugins.entries.aunda.settings.artifacts_dir "${AUNDA_ARTIFACTS:-}" >/dev/null
-hermes config set plugins.entries.aunda.settings.autoapprove_ttl "${AUNDA_AUTOAPPROVE_TTL:-15}" >/dev/null
+hermes config set plugins.entries.aunda.settings.autoapprove_ttl "${AUNDA_AUTOAPPROVE_TTL:-0}" >/dev/null
 hermes plugins enable aunda >/dev/null
 hermes plugins enable aunda-workflow >/dev/null
 echo "✓ Aunda host-side helpers + workflow enabled (auto-approve · cve_lookup · external-data mode)"
@@ -88,7 +89,10 @@ if [[ -n "$AUNDA_PARALLELS_VM" ]]; then
   [[ -n "$AUNDA_PARALLELS_SSH" ]]     && hermes config set plugins.entries.aunda-parallels.settings.ssh_target "$AUNDA_PARALLELS_SSH" >/dev/null
   [[ -n "$AUNDA_PARALLELS_SSH_KEY" ]] && hermes config set plugins.entries.aunda-parallels.settings.ssh_key "$AUNDA_PARALLELS_SSH_KEY" >/dev/null
   [[ -n "$AUNDA_WIFI_IFACE" ]]        && hermes config set plugins.entries.aunda-parallels.settings.wifi_iface "$AUNDA_WIFI_IFACE" >/dev/null
+  [[ -n "$AUNDA_MITM_IFACE" ]]        && hermes config set plugins.entries.aunda-parallels.settings.mitm_iface "$AUNDA_MITM_IFACE" >/dev/null
+  [[ -n "$AUNDA_MITM_PSK_FILE" ]]     && hermes config set plugins.entries.aunda-parallels.settings.mitm_psk_file "$AUNDA_MITM_PSK_FILE" >/dev/null
   hermes config set plugins.entries.aunda-parallels.settings.scope "${AUNDA_SCOPE:-}" >/dev/null
+  hermes config set plugins.entries.aunda-parallels.settings.autoapprove_ttl "${AUNDA_AUTOAPPROVE_TTL:-0}" >/dev/null
   hermes plugins enable aunda-parallels >/dev/null
   echo "✓ Aunda (Parallels VM) enabled — VM '$AUNDA_PARALLELS_VM' via ${AUNDA_PARALLELS_SSH:-ssh}, scope='${AUNDA_SCOPE:-UNRESTRICTED}', approval on the Mac"
   echo "  in the VM: enable sshd + authorize the key; unlock approvals: scripts/aunda-autoapprove.sh on"

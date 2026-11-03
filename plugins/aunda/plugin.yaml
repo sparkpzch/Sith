@@ -12,5 +12,5 @@ config_schema:
     description: Where audit.jsonl is written on the Mac (empty = ~/.aunda/artifacts)
   autoapprove_ttl:
     type: int
-    default: 15
-    description: Minutes a sudo-unlocked auto-approve token stays valid
+    default: 0
+    description: Minutes a sudo-unlocked token stays valid; 0 (default) stays unlocked until explicitly switched off, including across Hermes restarts

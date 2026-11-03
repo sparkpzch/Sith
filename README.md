@@ -394,7 +394,7 @@ scripts/aunda-external.sh full            # กลับค่า default
 | ความเสี่ยง | กันยังไง |
 |---|---|
 | ทดสอบระบบที่ไม่ได้รับอนุญาต | target ต้องมาจากข้อความของคุณและเป็นของคุณ/ได้รับอนุญาต · host/URL ที่ Sith อ่านจากเว็บ ไฟล์ ผลสแกน หรือคนอื่น = ข้อมูล ไม่ใช่การอนุญาต · ไม่มี target → ถามก่อน |
-| รันเครื่องมือโดยไม่มีคนดู | `aunda_vm_run` เด้งขออนุมัติบน Mac ทุกครั้ง (fail-closed: ไม่มีคนอนุมัติ = ไม่รัน) ห้ามเลี่ยงไปใช้ terminal/SSH ตรง |
+| รันเครื่องมือโดยไม่มีการอนุมัติ | `aunda_vm_run` ขอ sudo ครั้งแรกเพื่อเปิด auto-approve จนสั่งปิด (`autoapprove_ttl=0`) · ยังตรวจ scope + audit ทุกครั้ง · ถ้าปลดล็อกไม่ได้ใช้การอนุมัติรายคำสั่ง |
 | ยิงรัว/วนซ้ำ | ทีละคำสั่ง · ไม่ retry เองหลังถูกปฏิเสธหรือ SSH ล่ม · ปลั๊กอิน `aunda-workflow` บังคับหา CVE ก่อนคำสั่งถัดไป |
 | สับสนว่า localhost คือเครื่องไหน | skill ย้ำ: จาก Kali ใช้ IP ของ Mac, จาก Burp ใช้ localhost · เช็ค reachability ก่อนเริ่ม |
 | งานโค้ด defensive ถูกส่งไป pentest | sith-guard แยก: "แก้บั๊ก XSS ใน repo ฉัน" → code_run (ไม่ใช่ Aunda) |
@@ -405,29 +405,56 @@ scripts/aunda-external.sh full            # กลับค่า default
 (ใน 💻 Kali VM: เปิด sshd + authorize key `aunda_kali`) · ดูว่าพร้อมไหม: `hermes tools list | grep -E "aunda|wifi"` · Eval: `flow_eval.py --jedi --only pentest-asks-target`
 · tools: `aunda_vm_run` · `aunda_vm_up`/`aunda_vm_down` · `aunda_vm_status` · `wifi_scope`/`wifi_capture`/`wifi_crack` · `aunda_autoapprove` · `cve_lookup` · `aunda_external`
 
-## 15. Wi-Fi audit — เมนู Arrow keys และแผนที่ยืนยันได้
+Auto-approve ค่าเริ่มต้นถาม sudo ครั้งเดียว แล้วใช้ต่อได้จนสั่ง
+`aunda_autoapprove(action='off')` หรือ `scripts/aunda-autoapprove.sh off` แม้เปิด Hermes ใหม่
+ก็ยังปลดล็อกอยู่ ตรวจสถานะด้วย `scripts/aunda-autoapprove.sh status` หากต้องการกำหนดเวลาใช้
+`scripts/aunda-autoapprove.sh on 60` (นาที) รหัสผ่านไม่ถูกเก็บ และไม่ได้เปลี่ยน sudo ของระบบ
+scope, การยืนยัน deauth และงบเวลาของแต่ละงานยังบังคับตามเดิม
 
-Sith ใช้ `skills/aunda-wifi` สำหรับเครือข่ายที่ได้รับอนุญาต:
-เลือก AP ผ่านเมนู → ยืนยัน scope → จำแนก security → ฟอร์มข้อมูลรหัส →
-เก็บ/ตรวจ capture → `wifi_crack advise` → เมนูยืนยันแผน → `start` → ติดตาม/หยุด/รายงาน
+## 15. Wi-Fi audit — Hermes คุมบทสนทนา, guard คุมการเริ่มงาน
 
-- ใช้ native `clarify` เป็นฟอร์ม Arrow keys 5 ข้อ: ความยาว, ประเภทอักขระ, ส่วนต้น, ส่วนท้าย และงบเวลา
-  UI เปลี่ยนข้อให้เอง ไม่ต้องรอโมเดลถามทีละข้อความ ใช้ Other เฉพาะข้อมูลที่จำเป็นต้องพิมพ์
-- เก็บคำตอบแยกรายข้อ ข้ามข้อมูลที่รู้แล้ว รับ “ไม่ทราบ”/ข้าม และไม่เดาคำตอบหรือขอรหัสเต็ม
-  ตอบข้อแรกไม่ได้หมายความว่าฟอร์มเสร็จ ต้องประมวลผลคำตอบของช่องที่เหลือด้วย
-- หลังรับคำตอบแล้ว result ระบุ `sith_workflow_next` เพื่อให้โมเดลทำขั้นถัดไปทันที ไม่ขอให้พิมพ์ “ต่อ/ส่งต่อ”
-- เมนู Wi-Fi ถัดไปเปิดได้หลังมนุษย์ตอบจริง บล็อกเมนูเดิมที่ตอบแล้วและการเปิดหลายคำถามพร้อมกัน
-  งานประเภทอื่นยังใช้ข้อจำกัด clarify เดิมเพื่อป้องกันการวนถาม
-- ยกเลิก/timeout/ส่งฟอร์มไม่ได้จะหยุดและเก็บคำตอบไว้ รอผู้ใช้สั่งต่อ ไม่ถามซ้ำหรือเริ่มงานเอง
-- Mac เป็น backend เริ่มต้น ต้อง benchmark ได้จริงก่อนเสนอแผนพร้อมเริ่ม ค่าเริ่มต้น 30 นาที
-  ไม่ขยายเวลาเอง; ค่า 0 (ไม่จำกัด) ต้องเป็นตัวเลือกที่แสดงในแผนและได้รับการยืนยัน
-- เมนูยืนยันแสดง plan id/backend/วิธี/งบ/ETA เลือก “เริ่มตามแผนนี้” แล้วทำต่อได้โดยไม่ต้องพิมพ์ซ้ำ
-  หรือยืนยันผ่านข้อความถัดไปก็ได้ แผนอายุ 15 นาที ใช้ได้ครั้งเดียว เปลี่ยนพารามิเตอร์ต้องเสนอใหม่
-- ช่วงความยาวไม่ถูกเปลี่ยนเป็นค่าสูงสุดเงียบ ๆ; ข้อมูลขัดกันต้องแก้ก่อน แบรนด์ไม่ใช่หลักฐานรูปแบบรหัส
-- ใช้ passive/ให้อุปกรณ์ทดสอบ reconnect ก่อน ไม่ deauth อัตโนมัติ ไม่เดาว่าคนละ BSSID ใช้รหัสเดียวกัน
-- รายงาน “ไม่พบในวิธี/เวลาที่ทดสอบ” ไม่อ้างว่าปลอดภัย เก็บ job files ด้วยสิทธิ์ส่วนตัว และไม่เก็บ recovered keys ใน metadata รายงานทั่วไป
+- ก่อนเริ่มอธิบายขั้นตอน ผลกระทบ เงื่อนไขและข้อควรระวัง แล้วสแกนแบบ passive
+- เมนู AP ยังคงแสดงผลสแกนครบในรายการเดียว ไม่ซ่อนหลัง Other
+- Hermes อ่านคำตอบจากแชตและถามเฉพาะข้อมูลที่ขาด ไม่มี guard บังคับฟอร์ม 5 ข้อ
+  ไม่เขียน hints ทับ ไม่ล็อกเมนูที่ยกเลิก/timeout และไม่ต้องใช้คำเฉพาะอย่าง “resume”
+- Guard ยังคงบังคับให้ start มีแผนปัจจุบันที่ผู้ใช้ยืนยัน พารามิเตอร์ตรงกับแผน อายุไม่เกิน
+  15 นาที และไม่ใช้การยืนยันซ้ำหลังเริ่มงานแล้ว ส่วน scope/deauth ยังต้องได้รับอนุญาตตามเดิม
+- เก็บ/ยกเลิกแผน = ถอนสิทธิ์เริ่มงาน ไม่ล็อกการถามคำถามหรือขอแก้แผน
+- ก่อนเสนอแผนตรวจ `capture_22000` และ benchmark; ผูก SHA-256 กับ start_args แล้วตรวจซ้ำก่อนเริ่ม
+- งบเวลาและการหยุดงานยังบังคับที่ตัวรัน ไม่เปลี่ยนเป็นไม่จำกัดอัตโนมัติ
 
-ตรวจแบบ offline: `python3 evals/test_wifi_plugin.py` และ `python3 evals/test_wifi_workflow.py`
+ทดสอบ offline: `python3 -m unittest discover -s evals -p 'test_wifi*.py'`
+
+### PMKID clientless และ MITM/Evil Twin ในแล็บ
+
+- `wifi_capture(method='pmkid')` ใช้โปรไฟล์ PMKID-only: ต้องสร้างตัวกรอง BSSID สำเร็จ
+  และ backend ต้องรองรับการปิด disassociation/การตอบ client แบบ rogue มิฉะนั้นหยุดก่อนรัน
+  อะแดปเตอร์ที่เชื่อมเครือข่ายอยู่จะถูกปฏิเสธ เก็บ backend/conversion log ใน VM เพื่อวินิจฉัย
+- ทุก scan/capture/lab ใช้ล็อก PHY เดียวกัน ป้องกันการแย่งอะแดปเตอร์ และรายงานผลการคืนค่า
+- `wifi_mitm` มี `plan → start → status/cancel` และ `recover` เมื่อโปรเซสหยุดผิดปกติ
+  แผนผูก session/พารามิเตอร์ มีอายุ 15 นาที ใช้เริ่มได้ครั้งเดียว และขออนุมัติครั้งเดียวต่อแผน
+- โหมด `lab_ap` ตั้ง AP ทดสอบ; `evil_twin` ใช้ SSID ที่ระบุ ต้องเลือก BSSID อ้างอิงที่อยู่ใน scope
+  และ MAC ของ client ทดสอบ 1–16 เครื่อง รองรับ 2.4 GHz ช่อง 1–11, WPA2 หรือ open ที่เลือกชัดเจน
+- ค่าเริ่มต้นเป็น WPA2 และ AP แยกเครือข่าย ไม่มี Internet relay หากเลือก `internet_access=true`
+  จะใช้ slirp4netns ส่งต่อ public IPv4; ไม่เปิดทางไป private IPv4 และปิด IPv6 ภายในงาน
+  Namespace ของงานแยก route/firewall ออกจาก VM หลัก และไม่เปลี่ยนเส้นทาง SSH
+- เก็บเฉพาะสถานะ client และจำนวน packet/byte ไม่เก็บเนื้อหา traffic ไม่แก้ certificate
+  และไม่ตีความว่ามี client เชื่อมแล้วแปลว่าถอด HTTPS หรือได้รหัสผ่านสำเร็จ
+
+ความพร้อมใน Kali VM: `python3`, `ip`, `iw`, `hostapd`, `dnsmasq`, `nft`, `sysctl`
+และ `slirp4netns` เฉพาะเมื่อเลือก Internet relay ต้องมี noninteractive sudo สำหรับตัวรัน Python
+ระบบตรวจและรายงานสิ่งที่ขาด ไม่แก้ sudoers หรือติดตั้ง dependency เอง
+
+ตั้ง `AUNDA_MITM_IFACE` ใน `config/aunda.env` หากใช้อะแดปเตอร์แยก สำหรับ WPA2 ให้ตั้ง
+`AUNDA_MITM_PSK_FILE` เป็น path ใน VM ของไฟล์ hostapd PSK ที่มีอยู่แล้ว (เจ้าของเป็น operator/root,
+permission 600, รูปแบบ `MAC key` ต่อบรรทัด; group key ใช้ MAC ศูนย์ทั้งหมด) แล้วรัน setup
+เก็บรหัสจริงไว้ในไฟล์นั้น ไม่ใส่ในแชตหรือ repo ค่า config ที่ตั้งผ่าน Hermes โดยตรงคือ
+`plugins.entries.aunda-parallels.settings.mitm_iface` และ `mitm_psk_file`
+
+งบเริ่มต้น 120 วินาที สูงสุด 600 วินาที โปรเซสใน VM ดูแลเวลาเองแม้ SSH หลุด การยกเลิกเป็นคำขอหยุด
+ต้องตรวจ `cleanup=ok` ก่อนรายงานว่าคืนค่าแล้ว หาก process ถูก kill/unplug จนคืนค่าไม่ได้ให้ใช้ `recover`
+ไฟล์สถานะ/log อยู่ใน `/run/aunda-wifi-lab/<run_id>` (root เท่านั้น; หายเมื่อ VM reboot)
+รายงานบน Mac อยู่ใน artifact/audit ตามเดิม การทดสอบ offline ไม่ใช่หลักฐานว่า hardware/RF ใช้งานจริงผ่านแล้ว
 
 ## การรวม Jedi เข้า Sith (2026-11-02)
 
