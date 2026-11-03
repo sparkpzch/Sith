@@ -84,6 +84,82 @@ Existing scripts can finish their current runs; migrate new callers to the new s
 interface. Legacy profile names and stage names remain internal identifiers. Rename the UI to
 Router/Planner/Worker/Reviewer/Reporter without rewriting or deleting historical runs.
 
+## Auto Reasoning and manual selection
+
+Auto defaults **off**; existing configured effort is preserved. Toggle it in Hermes with
+`sith_flow(action="reasoning")`, submit the returned native clarify menu, then regenerate
+the plan. The confirmation menu offers “ปรับ Reasoning” as well. Choices include off,
+Auto, and manual low/medium/high. The CLI/spec accepts all supported effort names.
+Cancellation/timeout never changes the selection or approves a run. Task choices reset
+on a new goal; remember `{"reasoning":{"auto":true}}` through the existing project/playbook
+preference consent menu only when the user wants a persistent default.
+
+CLI examples (planning only, no inference):
+
+```sh
+sith-flow plan docs/examples/flow-investigation.json --auto-reasoning --complexity medium --uncertainty low --impact low
+sith-flow plan docs/examples/flow-investigation.json --no-auto-reasoning
+sith-flow plan docs/examples/flow-investigation.json --reasoning-effort high
+```
+
+Spec policy example:
+
+```json
+"reasoning": {
+  "auto": true,
+  "complexity": "medium",
+  "uncertainty": "low",
+  "impact": "low",
+  "max_effort": "high"
+}
+```
+
+Assessment is supplied from inspected task facts; the policy does not run a classifier LLM.
+Each signal is low/medium/high/unknown. Any high signal selects high; otherwise all three
+must be known and the highest selects low or medium. Missing information preserves the
+configured effort. Word count/file count is not a difficulty estimate. The nearest supported
+level within the Auto ceiling is selected (ties prefer lower). A ceiling limits new Auto
+choices, not an existing configured default when Auto cannot resolve a selection.
+
+Priority: unit `reasoning_effort` → task `reasoning.effort` → Auto → existing setting.
+Manual settings require explicit support; unknown/unsupported choices block planning with
+an actionable message. Auto with unknown/unavailable support preserves existing settings.
+Supported levels come from the catalog's explicit `reasoning_efforts` array or the operator's
+`config/reasoning-models.json`, matched by exact provider/model IDs. Empty arrays declare
+no selectable levels; an absent array means unknown. Example operator declaration (replace
+IDs and levels with verified values for your endpoint; these are not built-in defaults):
+
+```json
+{"models":[{"provider":"your-provider-id","model":"your-exact-model-id",
+             "reasoning_efforts":["low","medium","high"]}]}
+```
+
+OpenAI-compatible transport does not prove support for OpenAI reasoning parameters.
+Declarations are operator-supplied capability evidence, not an inference probe or a quality
+guarantee. Discovery/plan never edits them or calls inference. The shipped declaration file
+is empty to avoid making unsupported claims about local models and gateways.
+
+Plans display Auto status and per-unit `reasoning_decision` (source, requested, effective,
+support, explanation, repair effort). Null effective effort means runtime/model default;
+it does not claim the provider's internal reasoning level. The selected value is sent through
+Hermes `reasoning_config`; provider acceptance/internal behavior still needs a live trial.
+Settings are pinned per run, included in the approval hash and never written to shared
+Hermes profiles or `TEAM_REASONING`. Legacy hflow and coding engines retain their settings.
+
+For analytical checks only, set `failure_kind: "reasoning"` and name affected `units`.
+On a real failed check, Auto may increase those units by one supported step, once per run,
+only if the plan explicitly lists `repair_effort`. Downstream repairs inherit no automatic
+increase. Manual/off selections, unverified checks, transport errors and 429s never escalate.
+The existing time/repair/no-progress limits still apply; no new retry or model fallback is
+introduced. Actual attempted effort is checkpointed in state; elevation decisions are logged.
+
+Compare fixed versus Auto with matched runs:
+`python3 scripts/sith_flow_eval.py trials.json --compare reasoning`.
+Each task needs both fixed and Auto trials with the same goal, checks, models, units and
+budgets. Supply external rubric assessments as below. The report includes task success,
+time, repair count, per-unit effort, known tokens/cost and unknowns. Fixture tests establish
+mechanics only; quality/cost benefits require real matched trials before enabling Auto by default.
+
 ## Durability, budgets and repair
 
 A run lock prevents concurrent runners. Durable intent is saved before dispatch. Finished unit

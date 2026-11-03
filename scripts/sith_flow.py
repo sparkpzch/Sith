@@ -21,6 +21,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import flow_reasoning
+
 ROOT = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("SITH_FLOW_STATE", ROOT / "runs" / "sith-flow"))
 ROLES = ("Router", "Planner", "Worker", "Reviewer", "Reporter")
@@ -141,6 +143,15 @@ def available_models(snapshot):
     if current.get("model") and not any((r["provider"], r["model"]) ==
                                           (current["provider"], current["model"]) for r in rows):
         rows.insert(0, {**current, "capabilities": {}, "kind": "unknown", "source": "current-config"})
+    # Operator-declared support for gateways/local models whose catalog omits it.
+    # Match exact provider/model IDs; never infer capability from the model name.
+    metadata = ROOT / "config" / "reasoning-models.json"
+    declarations = flow_reasoning.declarations(read(metadata)) if metadata.exists() else []
+    for row in rows:
+        for declaration in declarations:
+            if (row["provider"], row["model"]) == (declaration.get("provider"), declaration.get("model")):
+                row["reasoning_efforts"] = declaration["reasoning_efforts"]
+        flow_reasoning.supported(row)
     return sorted(rows, key=lambda r: (r["provider"], r["model"]) != (current.get("provider"), current.get("model")))
 
 
@@ -152,6 +163,8 @@ def positive(value, name, allow_zero=False):
 
 
 def validate(plan):
+    if "reasoning" in plan:
+        flow_reasoning.settings(plan["reasoning"])
     if plan.get("playbook") not in PLAYBOOKS or not str(plan.get("goal", "")).strip():
         raise ValueError("goal and supported playbook required")
     if not plan.get("success") or not all(isinstance(x, str) and x.strip() for x in plan["success"]):
@@ -192,6 +205,13 @@ def validate(plan):
                 raise ValueError(f"required capability {required} is unsupported or unknown")
         if not unit["model"].get("model") or not unit["model"].get("provider"):
             raise ValueError("provider/model required")
+        decision = unit.get("reasoning_decision")
+        if decision:
+            # Reconstruct against the original configured effort, before policy resolution.
+            original = {**unit["model"], "reasoning": unit.get("configured_reasoning")}
+            expected = flow_reasoning.choose(original, plan.get("reasoning"), unit.get("reasoning_effort"))
+            if decision != expected or unit["model"].get("reasoning") != decision["effective"]:
+                raise ValueError("reasoning decision does not match approved policy")
         if unit["model"]["provider"] not in plan["data_scope"]["providers"]:
             raise ValueError("model provider outside data scope")
         if unit.get("toolsets"):
@@ -216,6 +236,8 @@ def validate(plan):
     if len(check_ids) != len(set(check_ids)):
         raise ValueError("duplicate verification ID")
     for check in checks:
+        if check.get("failure_kind") not in (None, "reasoning"):
+            raise ValueError("unsupported check failure_kind")
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", check["id"]):
             raise ValueError("unsafe check ID")
         if not check.get("criterion"):
@@ -237,22 +259,27 @@ def create_plan(spec, snapshot=None):
     models = {(r["provider"], r["model"]): r for r in available_models(snapshot)}
     units = spec.get("units") or [{"id": "work", "role": "Worker", "instruction": spec["goal"]}]
     units = json.loads(json.dumps(units))
+    policy = flow_reasoning.settings(spec.get("reasoning"))
     for unit in units:
         selected = unit.get("model") or current
         key = (selected["provider"], selected["model"])
         if key not in models:
             raise ValueError("selected model was not discovered")
         row = models[key]
-        unit["model"] = {k: row[k] for k in ("provider", "model", "base_url", "capabilities", "reasoning") if k in row}
+        unit["model"] = {k: row[k] for k in ("provider", "model", "base_url", "capabilities", "reasoning", "reasoning_efforts") if k in row}
         if key == (current["provider"], current["model"]):
             unit["model"].update({k: current[k] for k in ("base_url", "reasoning") if k in current})
         unit.setdefault("depends_on", [])
+        unit["configured_reasoning"] = unit["model"].get("reasoning")
+        unit["reasoning_decision"] = flow_reasoning.choose(unit["model"], policy, unit.get("reasoning_effort"))
+        unit["model"]["reasoning"] = unit["reasoning_decision"]["effective"]
     plan = {
         "schema": 1, "task_id": str(uuid.uuid4()), "created_at": time.time(),
         "goal": spec["goal"], "playbook": spec.get("playbook", "investigation"),
         "success": spec.get("success", []), "constraints": spec.get("constraints", []),
         "mode": spec.get("mode", "single-agent" if len(units) == 1 else "multi-agent"),
         "units": units, "verification": spec.get("verification", []),
+        "reasoning": policy,
         "budget": {"seconds": 900, "unit_seconds": 300, "repairs": 1, "retries": 0,
                    "concurrency": 1, "provider_concurrency": 1, "max_turns": 1,
                    "tokens": None, "cost": None, **spec.get("budget", {})},
@@ -465,6 +492,15 @@ def execute(run_dir, executor=execute_unit, snapshot_fn=lambda: bridge("snapshot
                                         for uid in check.get("units", [])}
                             # Repair only named failed units. Unmapped failures need review.
                             if affected:
+                                reasoning_units = {uid for check in plan["verification"]
+                                                   if check["id"] in failing and check.get("failure_kind") == "reasoning"
+                                                   for uid in check.get("units", [])}
+                                for u in plan["units"]:
+                                    effort = u.get("reasoning_decision", {}).get("repair_effort")
+                                    if u["id"] in reasoning_units and effort and u["id"] not in state.get("reasoning_repairs", {}):
+                                        state.setdefault("reasoning_repairs", {})[u["id"]] = effort
+                                        state["decisions"].append({"at": time.time(), "unit": u["id"],
+                                                                   "reasoning": effort, "reason": "approved reasoning check failed"})
                                 while True:
                                     downstream = {u["id"] for u in plan["units"] if set(u["depends_on"]) & affected}
                                     if downstream <= affected:
@@ -499,6 +535,12 @@ def execute(run_dir, executor=execute_unit, snapshot_fn=lambda: bridge("snapshot
                 if not batch:
                     state.update(status="blocked", reason="no runnable units")
                     break
+                # Apply only the repair effort already recorded in the approved plan.
+                # Never mutate plan.json or shared Hermes profiles.
+                batch = json.loads(json.dumps(batch))
+                for u in batch:
+                    if u["id"] in state.get("reasoning_repairs", {}):
+                        u["model"]["reasoning"] = state["reasoning_repairs"][u["id"]]
                 for unit in batch:
                     old = state["units"].get(unit["id"], {})
                     attempts = old.get("attempts", 0)
@@ -506,7 +548,8 @@ def execute(run_dir, executor=execute_unit, snapshot_fn=lambda: bridge("snapshot
                         state.update(status="blocked", reason="retry budget exhausted; no fallback")
                         save()
                         return state
-                    state["units"][unit["id"]] = {"status": "running", "attempts": attempts + 1}
+                    state["units"][unit["id"]] = {"status": "running", "attempts": attempts + 1,
+                                                  "model": unit["model"], "reasoning": unit["model"].get("reasoning")}
                 save()  # durable intent BEFORE any dispatch
                 with ThreadPoolExecutor(max_workers=len(batch)) as pool:
                     futures = {pool.submit(executor, plan, u, run_dir,
@@ -536,12 +579,22 @@ def execute(run_dir, executor=execute_unit, snapshot_fn=lambda: bridge("snapshot
 def preferences(project, playbook):
     path = STATE / "preferences.json"
     values = read(path) if path.exists() else {}
-    return {**values.get("playbook:" + playbook, {}), **values.get("project:" + str(Path(project).resolve()), {})}
+    return merge_preferences(values.get("playbook:" + playbook, {}),
+                             values.get("project:" + str(Path(project).resolve()), {}))
+
+
+def merge_preferences(defaults, explicit):
+    result = {**defaults, **explicit}
+    if "reasoning" in defaults or "reasoning" in explicit:
+        result["reasoning"] = {**(defaults.get("reasoning") or {}), **(explicit.get("reasoning") or {})}
+    return result
 
 
 def remember(scope, key, values):
-    if scope not in ("project", "playbook") or not values or set(values) - {"mode", "budget"}:
-        raise ValueError("only explicit project/playbook mode and budget preferences can be remembered")
+    if scope not in ("project", "playbook") or not values or set(values) - {"mode", "budget", "reasoning"}:
+        raise ValueError("only explicit project/playbook mode, budget and reasoning preferences can be remembered")
+    if "reasoning" in values:
+        flow_reasoning.settings(values["reasoning"])
     if scope == "playbook" and key not in PLAYBOOKS:
         raise ValueError("unknown playbook")
     key = str(Path(key).resolve()) if scope == "project" else key
@@ -561,8 +614,16 @@ def mode_question(snapshot):
 
 
 def confirmation(plan):
-    return {"question": f"เริ่มตามแผนนี้ไหม? [{digest(plan)}]",
-            "choices": ["เริ่มตามแผนนี้", "ปรับโมเดลหรือทีม", "ปรับงบและวิธีทำงาน", "เก็บเป็นแผนก่อน", "ยกเลิก"]}
+    levels = ", ".join(f"{u['id']}={u['model'].get('reasoning') or 'model default'}" for u in plan["units"])
+    auto = "เปิด" if plan.get("reasoning", {}).get("auto") else "ปิด"
+    return {"question": f"เริ่มตามแผนนี้ไหม? Auto Reasoning: {auto} · {levels} [{digest(plan)}]",
+            "choices": ["เริ่มตามแผนนี้", "ปรับ Reasoning", "ปรับโมเดลหรือทีม", "ปรับงบและวิธีทำงาน", "เก็บเป็นแผนก่อน", "ยกเลิก"]}
+
+
+def reasoning_question():
+    return {"question": "Reasoning สำหรับงานนี้: เปิด Auto หรือกำหนดเอง?",
+            "choices": ["ปิด Auto · ใช้ค่าเดิม", "เปิด Auto · ตามลักษณะงาน", "กำหนดเอง: low",
+                        "กำหนดเอง: medium", "กำหนดเอง: high", "ยกเลิก"]}
 
 
 def main():
@@ -572,6 +633,12 @@ def main():
     d.add_argument("--refresh", action="store_true")
     p = sub.add_parser("plan")
     p.add_argument("spec", type=Path)
+    toggle = p.add_mutually_exclusive_group()
+    toggle.add_argument("--auto-reasoning", dest="auto_reasoning", action="store_true", default=None)
+    toggle.add_argument("--no-auto-reasoning", dest="auto_reasoning", action="store_false")
+    p.add_argument("--reasoning-effort", choices=flow_reasoning.LEVELS)
+    for signal_name in flow_reasoning.SIGNALS:
+        p.add_argument("--" + signal_name, choices=("low", "medium", "high", "unknown"))
     for action in ("show", "approve", "run", "pause", "resume", "cancel"):
         p = sub.add_parser(action)
         p.add_argument("run_dir", type=Path)
@@ -582,7 +649,20 @@ def main():
         if args.action == "discover":
             result = discover(args.refresh)
         elif args.action == "plan":
-            run_dir, plan = create_plan(read(args.spec))
+            spec = read(args.spec)
+            prefs = preferences(spec.get("project", str(ROOT)), spec.get("playbook", "investigation"))
+            spec = merge_preferences(prefs, spec)
+            policy = dict(spec.get("reasoning") or {})
+            if args.auto_reasoning is not None:
+                policy["auto"] = args.auto_reasoning
+                policy.pop("effort", None)
+            if args.reasoning_effort:
+                policy["effort"] = args.reasoning_effort
+            for name in flow_reasoning.SIGNALS:
+                if getattr(args, name) is not None:
+                    policy[name] = getattr(args, name)
+            spec["reasoning"] = policy
+            run_dir, plan = create_plan(spec)
             result = {"run_dir": str(run_dir), "plan": plan, "plan_hash": digest(plan), "confirmation": confirmation(plan)}
         elif args.action == "approve":
             approve(args.run_dir, args.plan_hash)

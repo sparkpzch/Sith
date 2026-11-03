@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import sith_flow as flow
 import sith_flow_eval as evaluation
 import sith_flow_hermes as adapter
+import flow_reasoning as reasoning
 
 
 def snapshot(model="one"):
@@ -269,6 +270,147 @@ class FlowTests(unittest.TestCase):
         self.assertNotIn("จัดทีมเอง", flow.mode_question(snap)["choices"])
         self.assertEqual([r["model"] for r in flow.available_models(snap)], ["one"])
 
+    def reasoning_snapshot(self):
+        snap = snapshot()
+        snap["current"]["reasoning"] = "low"
+        snap["providers"][0]["models"][0]["reasoning_efforts"] = ["low", "medium", "high"]
+        return snap
+
+    def reasoning_plan(self, **extra):
+        spec = {"goal": "Analyze the supplied evidence", "success": ["Answer equals 42"], **extra}
+        directory, plan = flow.create_plan(spec, self.reasoning_snapshot())
+        flow.approve(directory, flow.digest(plan))
+        return directory, plan
+
+    def test_reasoning_defaults_preserve_current_and_unknown_support(self):
+        _, plan = self.reasoning_plan()
+        self.assertFalse(plan["reasoning"]["auto"])
+        self.assertEqual(plan["units"][0]["model"]["reasoning"], "low")
+        _, unknown = self.plan(reasoning={"auto": True, "impact": "high"})
+        self.assertIsNone(unknown["units"][0]["model"]["reasoning"])
+        self.assertIn("unknown", unknown["units"][0]["reasoning_decision"]["reason"])
+
+    def test_auto_uses_risk_and_uncertainty_not_prompt_length(self):
+        for signals, expected in (({"impact": "high"}, "high"),
+                                  ({"complexity": "high"}, "high"),
+                                  ({"uncertainty": "high"}, "high"),
+                                  ({"complexity": "low", "impact": "low", "uncertainty": "low"}, "low"),
+                                  ({"complexity": "medium", "impact": "low", "uncertainty": "low"}, "medium")):
+            _, plan = self.reasoning_plan(reasoning={"auto": True, **signals})
+            self.assertEqual(plan["units"][0]["model"]["reasoning"], expected)
+        _, plan = self.reasoning_plan(reasoning={"auto": True, "complexity": "low"})
+        self.assertEqual(plan["units"][0]["reasoning_decision"]["source"], "default")
+
+    def test_manual_task_and_unit_take_precedence_and_validate_support(self):
+        _, manual = self.reasoning_plan(reasoning={"auto": True, "impact": "high", "effort": "medium"})
+        self.assertEqual(manual["units"][0]["model"]["reasoning"], "medium")
+        _, plan = self.reasoning_plan(reasoning={"auto": True, "impact": "high", "effort": "medium"},
+                                      units=[{**unit(), "reasoning_effort": "low"}])
+        self.assertEqual(plan["units"][0]["model"]["reasoning"], "low")
+        self.assertIsNone(plan["units"][0]["reasoning_decision"]["repair_effort"])
+        with self.assertRaisesRegex(ValueError, "unsupported or unknown"):
+            self.plan(reasoning={"effort": "high"})
+        with self.assertRaisesRegex(ValueError, "unsupported or unknown"):
+            self.reasoning_plan(reasoning={"effort": "max"})
+
+    def test_auto_ceiling_and_invalid_settings(self):
+        _, plan = self.reasoning_plan(reasoning={"auto": True, "impact": "high", "max_effort": "medium"})
+        self.assertEqual(plan["units"][0]["model"]["reasoning"], "medium")
+        self.assertIsNone(plan["units"][0]["reasoning_decision"]["repair_effort"])
+        for policy in ({"auto": "false"}, {"effort": "ultra"}, {"complexity": 4}, {"mystery": True}):
+            with self.assertRaises(ValueError):
+                self.reasoning_plan(reasoning=policy)
+
+    def test_reasoning_metadata_requires_exact_model_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            flow.atomic(Path(root) / "config/reasoning-models.json", {"models": [
+                {"provider": "test-provider", "model": "one", "reasoning_efforts": ["low", "high"]}]})
+            with mock.patch.object(flow, "ROOT", Path(root)):
+                rows = flow.available_models(snapshot())
+            self.assertEqual(rows[0]["reasoning_efforts"], ["low", "high"])
+            self.assertNotIn("reasoning_efforts", rows[1])
+        with self.assertRaisesRegex(ValueError, "models array"):
+            reasoning.declarations([])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            reasoning.declarations({"models": [{"provider": "p", "model": "m", "reasoning_efforts": []}] * 2})
+
+    def test_two_runs_keep_independent_efforts_and_do_not_mutate_snapshot(self):
+        snap = self.reasoning_snapshot()
+        original = json.loads(json.dumps(snap))
+        for effort in ("low", "high"):
+            directory, plan = flow.create_plan({"goal": "Same task", "success": ["Answer"],
+                                                "reasoning": {"effort": effort}}, snap)
+            flow.approve(directory, flow.digest(plan))
+            state = self.execute(directory)
+            self.assertEqual(state["units"]["work"]["reasoning"], effort)
+        self.assertEqual(snap, original)
+
+    def test_bounded_reasoning_repair_keeps_plan_and_records_actual_effort(self):
+        directory, plan = self.reasoning_plan(
+            reasoning={"auto": True, "complexity": "low", "impact": "low", "uncertainty": "low"},
+            verification=[self.check(units=["work"], failure_kind="reasoning")], budget={"repairs": 3})
+        efforts = []
+        def worker(plan, u, directory, seconds, repair=None):
+            efforts.append(u["model"]["reasoning"])
+            result = self.fake(plan, u, directory, seconds, repair)
+            (directory / "artifacts/work/output.md").write_text(str(len(efforts)))
+            return result
+        state = self.execute(directory, worker)
+        self.assertEqual(efforts, ["low", "medium", "medium", "medium"])
+        self.assertEqual(state["units"]["work"]["reasoning"], "medium")
+        self.assertEqual(flow.read(directory / "plan.json"), plan)
+        self.assertEqual(len([d for d in state["decisions"] if "reasoning" in d]), 1)
+
+    def test_transport_retry_and_normal_check_do_not_raise_effort(self):
+        for transport in (True, False):
+            directory, _ = self.reasoning_plan(
+                reasoning={"auto": True, "complexity": "low", "impact": "low", "uncertainty": "low"},
+                verification=[self.check(units=["work"])], budget={"retries": 1})
+            efforts = []
+            def worker(plan, u, directory, seconds, repair=None):
+                efforts.append(u["model"]["reasoning"])
+                if transport:
+                    return {"status": "blocked", "exit_code": 429}
+                result = self.fake(plan, u, directory, seconds, repair)
+                if not repair:
+                    (directory / "artifacts/work/output.md").write_text("wrong")
+                return result
+            self.execute(directory, worker)
+            if transport:
+                self.execute(directory, worker)
+            self.assertEqual(efforts, ["low", "low"])
+
+    def test_cli_toggle_overrides_spec_and_scoped_preference(self):
+        spec = Path(self.tmp.name) / "task.json"
+        flow.atomic(spec, {"goal": "Question", "success": ["Answer"],
+                           "reasoning": {"auto": True, "impact": "high", "effort": "high"}})
+        with mock.patch.object(sys, "argv", ["sith-flow", "plan", str(spec), "--no-auto-reasoning"]), \
+                mock.patch.object(flow, "discover", return_value=self.reasoning_snapshot()), \
+                mock.patch("builtins.print") as output:
+            self.assertEqual(flow.main(), 0)
+            result = json.loads(output.call_args.args[0])
+        self.assertFalse(result["plan"]["reasoning"]["auto"])
+        self.assertEqual(result["plan"]["units"][0]["model"]["reasoning"], "low")
+        flow.remember("project", self.tmp.name, {"reasoning": {"auto": True}})
+        self.assertTrue(flow.preferences(self.tmp.name, "investigation")["reasoning"]["auto"])
+        merged = flow.merge_preferences({"reasoning": {"auto": True}}, {"reasoning": {"impact": "high"}})
+        self.assertTrue(merged["reasoning"]["auto"])
+
+    def test_matched_reasoning_evaluation_rejects_changed_contract(self):
+        trials = []
+        for auto in (False, True):
+            directory, _ = self.reasoning_plan(reasoning={"auto": auto, "impact": "high"}, verification=[self.check()])
+            self.execute(directory)
+            trials.append({"task": "same", "run_dir": str(directory), "assessment": {"success": True}})
+        result = evaluation.summarize(trials, compare="reasoning")
+        self.assertIsNone(result["reasoning"]["auto"]["cost"]["mean"])
+        with self.assertRaisesRegex(ValueError, "both fixed and auto"):
+            evaluation.summarize(trials[:1], compare="reasoning")
+        directory, _ = self.reasoning_plan(reasoning={"auto": True}, goal="Different question", verification=[self.check()])
+        self.execute(directory)
+        with self.assertRaisesRegex(ValueError, "same task"):
+            evaluation.summarize([trials[0], {"task": "same", "run_dir": str(directory)}], compare="reasoning")
+
 
 spec = importlib.util.spec_from_file_location("sith_flow_test_ui", ROOT / "plugins/sith-guard/flow_ui.py")
 ui = importlib.util.module_from_spec(spec)
@@ -317,8 +459,42 @@ class NativeMenuTests(unittest.TestCase):
             self.assertEqual(ui.before("terminal", {"command": command})["action"], "block")
         self.assertIsNone(ui.before("terminal", {"command": "sith-flow show /run"}))
 
+    def submit(self, question, answer, outcome="submitted"):
+        return ui.receive({"questions": [question]}, {"outcome": outcome, "responses": [
+            {"question": question["question"], "status": "answered", "user_response": answer}]}, self.kw)
+
+    def test_reasoning_toggle_requires_submission_and_new_plan_confirmation(self):
+        result = json.loads(ui.tool({"action": "reasoning"}, **self.kw))
+        question = result["questions"][0]
+        self.submit(question, "เปิด Auto · ตามลักษณะงาน", outcome="timeout")
+        self.assertNotIn("reasoning_choice", ui.state(self.kw))
+        question = json.loads(ui.tool({"action": "reasoning"}, **self.kw))["questions"][0]
+        self.submit(question, "เปิด Auto · ตามลักษณะงาน")
+        with mock.patch.object(flow, "discover", return_value=snapshot()):
+            result = json.loads(ui.tool({"action": "plan", "spec": {"goal": "Question", "success": ["Answer"],
+                                                                           "mode": "single-agent"}}, **self.kw))
+        self.assertTrue(result["plan"]["reasoning"]["auto"])
+        self.assertFalse((Path(result["run_dir"]) / "approval.json").exists())
+        self.submit(result["questions"][0], "ปรับ Reasoning")
+        self.assertEqual(ui.state(self.kw)["outcome"], "needs_reasoning")
+        self.assertIn("question", json.loads(ui.tool({"action": "status"}, **self.kw)))
+        self.assertEqual(json.loads(ui.tool({"action": "run"}, **self.kw))["status"], "blocked")
+        self.submit(ui.state(self.kw)["question"], "ปิด Auto · ใช้ค่าเดิม")
+        with mock.patch.object(flow, "discover", return_value=snapshot()):
+            changed = json.loads(ui.tool({"action": "plan", "spec": {"goal": "Question", "success": ["Answer"],
+                                                                            "mode": "single-agent"}}, **self.kw))
+        self.assertFalse(changed["plan"]["reasoning"]["auto"])
+        self.assertNotEqual(changed["run_dir"], result["run_dir"])
+
 
 class AdapterTests(unittest.TestCase):
+    def test_selected_effort_reaches_private_runtime(self):
+        ctor = mock.Mock()
+        with mock.patch.dict(sys.modules, {"run_agent": mock.Mock(AIAgent=ctor)}), \
+                mock.patch.object(adapter, "resolve", return_value={"provider": "custom"}):
+            adapter.make_agent({"model": {"provider": "test", "model": "one", "reasoning": "high"}, "seconds": 2})
+        self.assertEqual(ctor.call_args.kwargs["reasoning_config"], {"effort": "high"})
+
     def test_no_tools_fallback_or_shared_context_and_secret_redaction(self):
         agent = mock.Mock()
         agent.run_conversation.return_value = {"completed": True, "final_response": "answer secret-token"}

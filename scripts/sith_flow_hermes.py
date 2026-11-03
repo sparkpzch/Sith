@@ -105,6 +105,7 @@ def catalog(payload):
         caps = row.get("capabilities", {}) if isinstance(row, dict) else {}
         caps = {k: v for k, v in caps.items() if isinstance(v, bool)} if isinstance(caps, dict) else {}
         models.append({"model": mid, "base_url": url, "capabilities": caps,
+                       **({"reasoning_efforts": row["reasoning_efforts"]} if isinstance(row, dict) and "reasoning_efforts" in row else {}),
                        "kind": row.get("type", "unknown"),
                        "source": "resolved-endpoint" if reached else "Hermes catalog (readiness unknown)",
                        "pricing": None, "underlying_identity": None})

@@ -52,6 +52,32 @@ cheaper or better without task-specific measured evidence.
    canceled, timeout, unavailable delivery and preselected Recommended never approve.
    Show “ปรับ…” choices as adjustment requests and return a new plan to confirm.
 
+## Reasoning toggle
+
+Auto Reasoning defaults off. When the user asks to toggle it or choose an effort, call
+`sith_flow(action="reasoning")` and pass the exact returned questions to `clarify`.
+After submission call `plan` again; the selection is task-scoped and never approves inference.
+The plan confirmation also offers “ปรับ Reasoning”. A new goal resets task selections.
+
+For Auto, supply `spec.reasoning` with `auto: true` and explicit assessments of `complexity`,
+`uncertainty`, and `impact` (`low`, `medium`, `high`, or `unknown`). Base them on inspected
+scope, unknowns and consequences, not prompt length or file count. Explain the assessment to
+the user. Unknown assessments preserve the configured effort unless one signal is high.
+The default Auto ceiling is high; `max_effort` may lower it. Show each unit's
+`reasoning_decision`: source, requested/effective effort, support, reason and repair effort.
+Null effective effort means the model/runtime default, not a measured reasoning level.
+
+Manual task `reasoning.effort` overrides Auto; unit `reasoning_effort` overrides the task.
+Manual choices require declared support for that exact provider/model. Unknown Auto support
+preserves existing settings. Catalog `reasoning_efforts` or operator-maintained
+`config/reasoning-models.json` provides supported levels; never invent capabilities or edit
+declarations just to bypass an unsupported selection. No global worker setting is changed.
+
+Only mark a deterministic verification contract `failure_kind: "reasoning"` when its
+failure actually identifies an analytical correctness problem. That permits one preplanned
+effort increase for the named units within existing repair/time budgets. Infrastructure,
+missing-tool, network and 429 failures must never be labeled reasoning failures.
+
 A minimal spec is `{"goal":"...","success":["observable criterion"],"playbook":"investigation"}`.
 `units` use safe IDs, role, instruction, depends_on and optionally a discovered model.
 Verification commands are argv arrays run from the artifact directory, with criterion,
@@ -76,7 +102,7 @@ agreement or review response alone is not verification. Changed artifacts cannot
 evidence. Repeated failure stops within the repair budget; propose a structural correction
 with a behavioral regression check rather than merely adding more prompt instructions.
 
-Remember mode/budget only if useful and requested: call `remember` with scope project or
+Remember mode/budget/reasoning only if useful and requested: call `remember` with scope project or
 playbook, key and preferences, then use its native consent menu. This stores suggestions,
 never approval, credentials or an unrestricted provider grant. Task-only is the default.
 

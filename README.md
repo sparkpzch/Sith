@@ -32,6 +32,7 @@ unit tests ผ่าน; ดู `runtime_verification` และ logs ในผ�
 รายละเอียดด้านล่างหัวข้อ 1–8 อธิบายระบบเดิม ไม่ใช่ routing เริ่มต้นของ Sith Flow ใหม่
 
 - บทบาท Router / Planner / Worker / Reviewer / Reporter เลือกเท่าที่จำเป็น
+- Auto Reasoning มี Toggle เปิด–ปิด (ค่าเริ่มต้นปิด), เลือกเองรายงานได้ และแสดงระดับ/เหตุผลในแผนก่อนเริ่ม ดู [วิธีตั้งค่า](docs/sith-flow.md#auto-reasoning-and-manual-selection)
 - อ่านโมเดลหลักและ provider จาก Hermes ทุกงานใหม่; catalog cache มีอายุ 5 นาทีและ refresh ได้
 - เมนู `clarify` จริงสำหรับโหมดและยืนยันแผน; cancel/timeout ไม่เริ่มงาน
 - แผนระบุข้อมูลที่จะส่ง โมเดลต่อบทบาท dependency และงบ; เปลี่ยนแผนแล้วต้องยืนยันใหม่

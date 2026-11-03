@@ -72,6 +72,16 @@ def receive(args, result, kw):
                 flow.approve(st["run_dir"], st["plan_hash"], source="clarify:" + sid(kw))
             except (ValueError, OSError):
                 st["outcome"] = "plan_changed"
+        elif answer == "ปรับ Reasoning":
+            st.update(step="reasoning", question=flow.reasoning_question(), outcome="needs_reasoning")
+    elif st["step"] == "reasoning":
+        if answer == "ยกเลิก":
+            st["outcome"] = "paused"
+        else:
+            st["reasoning_choice"] = ({"auto": True} if answer.startswith("เปิด Auto") else
+                                      {"auto": False} if answer.startswith("ปิด Auto") else
+                                      {"auto": False, "effort": answer.split(": ", 1)[1]})
+            st["outcome"] = "reasoning_selected"
     elif st["step"] == "remember":
         if answer == "บันทึกตามที่แสดง":
             try:
@@ -101,16 +111,25 @@ def tool(args, **kw):
                       "models": rows[page * size:(page + 1) * size], "page": page,
                       "model_count": len(rows), "has_more": (page + 1) * size < len(rows)}
             return json.dumps(result, ensure_ascii=False)
+        if action == "reasoning":
+            st.update(step="reasoning", question=flow.reasoning_question(), outcome="needs_reasoning")
+            return json.dumps({"status": "needs_reasoning", "questions": [st["question"]]}, ensure_ascii=False)
         if action == "plan":
             spec = dict(args.get("spec") or {})
             if not spec.get("goal"):
                 raise ValueError("goal required")
-            if st.get("goal") != spec["goal"]:
+            if st.get("goal") is not None and st["goal"] != spec["goal"]:
                 st.clear()
-                st["goal"] = spec["goal"]
+            st["goal"] = spec["goal"]
             # Remember preferences as suggestions, never as an approval or provider grant.
             prefs = flow.preferences(spec.get("project", str(ROOT)), spec.get("playbook", "investigation"))
-            spec = {**prefs, **spec}
+            spec = flow.merge_preferences(prefs, spec)
+            if st.get("reasoning_choice"):
+                policy = dict(spec.get("reasoning") or {})
+                policy.pop("effort", None)
+                spec["reasoning"] = {**policy, **st["reasoning_choice"]}
+            if st.get("outcome") == "needs_reasoning":
+                return json.dumps({"status": "needs_reasoning", "questions": [st["question"]]}, ensure_ascii=False)
             if st.get("outcome") in ("paused", "canceled"):
                 return json.dumps({"status": st["outcome"], "next": "wait for the user to resume"})
             if not spec.get("mode") and not st.get("mode_choice"):
@@ -128,7 +147,7 @@ def tool(args, **kw):
             return json.dumps({"status": "needs_confirmation", "plan": plan, "run_dir": str(run_dir),
                                "questions": [st["question"]]}, ensure_ascii=False)
         if action == "status":
-            result = {k: st[k] for k in ("outcome", "run_dir", "plan_hash", "mode_choice") if k in st}
+            result = {k: st[k] for k in ("outcome", "run_dir", "plan_hash", "mode_choice", "reasoning_choice", "question") if k in st}
             if st.get("run_dir"):
                 result["state"] = flow.read(Path(st["run_dir"]) / "state.json")
             return json.dumps(result, ensure_ascii=False)
@@ -170,9 +189,9 @@ def tool(args, **kw):
 def register(ctx):
     ctx.register_tool(name="sith_flow", toolset="sith_flow", schema={
         "name": "sith_flow",
-        "description": "Sith Flow: read-only discovery, propose an artifact workflow, native clarify confirmation, run/status/pause/resume/cancel, explicit scoped preferences. No inference before submitted confirmation. Software uses code_run.py; live audit uses Aunda.",
+        "description": "Sith Flow: read-only discovery, artifact plans, native confirmation, reasoning toggle/manual selection, run/status/pause/resume/cancel, scoped preferences. No inference before confirmation. Software uses code_run.py; live audit uses Aunda.",
         "parameters": {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["discover", "plan", "status", "run", "pause", "resume", "cancel", "remember"]},
+            "action": {"type": "string", "enum": ["discover", "plan", "reasoning", "status", "run", "pause", "resume", "cancel", "remember"]},
             "refresh": {"type": "boolean"}, "spec": {"type": "object"},
             "provider": {"type": "string"}, "page": {"type": "integer", "minimum": 0},
             "scope": {"type": "string", "enum": ["project", "playbook"]},
