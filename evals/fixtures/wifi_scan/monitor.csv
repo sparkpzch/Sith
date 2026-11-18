@@ -1,0 +1,6 @@
+BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key
+02:11:22:33:44:55, t, t, 1, 130, WPA2, CCMP, PSK, -41, 3, 0, 0.0.0.0, 24, "ทดสอบ, บ้าน",
+02:11:22:33:44:55, t, t, 1, 130, WPA2, CCMP, PSK, -42, 3, 0, 0.0.0.0, 24, "ทดสอบ, บ้าน",
+02:11:22:33:44:56, t, t, 36, 130, WPA2, CCMP, PSK, -1, 3, 0, 0.0.0.0, 24, "ทดสอบ, บ้าน",
+02:11:22:33:44:57, t, t, 1, 130, , , , 0, 3, 0, 0.0.0.0, 0, ,
+Station MAC, First time seen

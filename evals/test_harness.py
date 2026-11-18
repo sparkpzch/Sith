@@ -962,6 +962,8 @@ class SithGuard(unittest.TestCase):
     def test_choice_injects_next_step_and_blocks_clarify(self):
         ctx = self.turn("ใช้ Claude แก้บั๊กใน /x/median.py")["context"]
         self.assertIn("code_run.py", ctx)
+        self.assertIn("--playbook", ctx)
+        self.assertIn("--runtime-check", ctx)
         self.assertEqual(self.g.on_pre_tool_call(tool_name="clarify", args={}, session_id="s")["action"], "block")
         self.assertIsNone(self.turn("Mixture-of-Experts คืออะไร"))
 
@@ -1228,6 +1230,10 @@ FAKE_CODEX = textwrap.dedent("""\
             echo '{"type":"thread.started","thread_id":"rv2"}'
             echo '{"type":"item.completed","item":{"id":"r1","type":"agent_message","text":"{\\"verdict\\": \\"approve\\", \\"findings\\": []}"}}'
             echo '{"type":"turn.completed","usage":{}}';;
+      review_interrogate)
+            echo '{"type":"thread.started","thread_id":"rv3"}'
+            echo '{"type":"item.completed","item":{"id":"r1","type":"agent_message","text":"{\\"verdict\\": \\"changes\\", \\"findings\\": [{\\"severity\\": \\"major\\", \\"evidence_kind\\": \\"reproduced\\", \\"file\\": \\"out.txt\\", \\"line\\": 1, \\"issue\\": \\"repro bug\\", \\"command\\": \\"grep -qx 99 out.txt\\", \\"observed\\": \\"42\\", \\"expected\\": \\"99\\", \\"fix\\": \\"x\\"}, {\\"severity\\": \\"major\\", \\"evidence_kind\\": \\"static\\", \\"file\\": \\"out.txt\\", \\"line\\": 1, \\"issue\\": \\"static worry\\", \\"fix\\": \\"y\\"}]}"}}'
+            echo '{"type":"turn.completed","usage":{}}';;
     esac
     """)
 
@@ -1340,8 +1346,48 @@ class CodeRun(unittest.TestCase):
     def test_pstack_listing_does_not_dispatch(self):
         code, books = self.call("--playbooks")
         self.assertEqual(code, 0)
-        self.assertEqual(set(books), {"bug-fix", "feature", "performance"})
+        self.assertEqual(set(books), {"bug-fix", "feature", "refactor", "performance"})
         self.assertFalse((self.home / "brief.txt").exists())
+
+    def test_pstack_refactor_playbook_and_error_does_not_burn_rounds(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import code_run
+        # Pre-execution / provider errors must not consume the MAX_RUNS task cap.
+        self.assertEqual(code_run.task_runs([
+            {"verdict": "ERROR"}, {"verdict": "PROVIDER_ERROR"}, {"verdict": "FAIL"}, {"verdict": "ERROR"},
+        ]), 1)
+        state_dir = Path(self.env["HFLOW_CLAUDE_STATE"])
+        (state_dir / "err_sess.json").write_text(json.dumps({
+            "workdir": str(self.work),
+            "checks": ["grep -qx 42 out.txt"],
+            "engine": "hermes:UP",
+            "runs": [
+                {"at": "2026-11-18 01:00:00", "verdict": "ERROR", "failing": [], "playbook": "refactor",
+                 "runtime_checks": ["grep -qx 42 out.txt"]},
+                {"at": "2026-11-18 01:01:00", "verdict": "ERROR", "failing": [], "playbook": "refactor",
+                 "runtime_checks": ["grep -qx 42 out.txt"]},
+                {"at": "2026-11-18 01:02:00", "verdict": "PROVIDER_ERROR", "failing": [], "playbook": "refactor",
+                 "runtime_checks": ["grep -qx 42 out.txt"]},
+            ],
+        }), encoding="utf-8")
+        (self.work / "mod.py").write_text("x = 1\n", encoding="utf-8")
+        code, out = self.run_(
+            "local", "--resume", "err_sess",
+            "--check", "python3 -m py_compile mod.py",
+            "--runtime-check", "grep -qx 42 out.txt",
+            "--review", "codex:CODEX",
+            fake_hermes_mode="good",
+            fake_codex_mode="review_interrogate",
+        )
+        self.assertEqual(out["workflow"]["playbook"], "refactor")
+        self.assertEqual(out["verdict"], "REVIEW_CHANGES")
+        self.assertEqual(out["runtime_verification"]["status"], "pass")
+        self.assertIn("PStack for Hermes: refactor", (self.home / "brief.txt").read_text())
+        self.assertIn("Pin the behavior contract first", (self.home / "brief.txt").read_text())
+        self.assertEqual([f["issue"] for f in out["review"]["reproduced_blocking"]], ["repro bug"])
+        self.assertEqual([f["issue"] for f in out["review"]["static_blocking"]], ["static worry"])
+        py_check = next(c for c in out["checks"] if "py_compile" in c["check"])
+        self.assertEqual(py_check["result"], "pass")
 
     def test_pstack_rejects_nonterminating_runtime_check(self):
         code, out = self.run_("local", "--playbook", "feature", "--runtime-check", "python3 -m http.server")

@@ -12,6 +12,9 @@ provides_tools:
   - wifi_crack
   - wifi_locate
   - wifi_mitm
+  - wifi_assess
+  - wifi_hints
+  - wifi_progress
 config_schema:
   vm:
     type: str
@@ -29,6 +32,10 @@ config_schema:
     type: str
     default: "wlan0"
     description: monitor-mode-capable interface inside the VM (for the wifi tools)
+  wifi_mac_helper:
+    type: str
+    default: ""
+    description: Absolute path to the operator-built wifi_scan_mac Swift helper. CoreWLAN requires location permission for the actual launcher. Empty reports unsupported; never installs or uses airport.
   mitm_iface:
     type: str
     default: ""

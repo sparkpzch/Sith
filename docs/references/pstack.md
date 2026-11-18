@@ -1,16 +1,20 @@
 # pstack reference and attribution
 
 Upstream: Lauren Tan, cursor/plugins, pstack.
-Reviewed revision: `ae5650febf4320793844c12c4adaa937f417f8da` (retrieved 2026-11-02, Asia/Bangkok).
+Reviewed revisions:
+- `ae5650febf4320793844c12c4adaa937f417f8da` (retrieved 2026-11-02, Asia/Bangkok)
+- `2f87c854fe` (retrieved 2026-11-18, Asia/Bangkok; upstream `0.15.34+`: 57 skills, 22 playbooks, shorter context-diet texts and `/interrogate`-style proof requirements)
 License: MIT, Copyright (c) 2026 Lauren Tan. The complete license is retained in
 [pstack-LICENSE.txt](pstack-LICENSE.txt).
 
 Pinned references:
 
-- [README](https://github.com/cursor/plugins/blob/ae5650febf4320793844c12c4adaa937f417f8da/pstack/README.md)
-- [setup-pstack](https://github.com/cursor/plugins/blob/ae5650febf4320793844c12c4adaa937f417f8da/pstack/skills/setup-pstack/SKILL.md)
-- [poteto-mode](https://github.com/cursor/plugins/blob/ae5650febf4320793844c12c4adaa937f417f8da/pstack/skills/poteto-mode/SKILL.md)
-- [Verify and ship](https://github.com/cursor/plugins/blob/ae5650febf4320793844c12c4adaa937f417f8da/pstack/docs/guide/06-verify-and-ship.md)
+- [README](https://github.com/cursor/plugins/blob/2f87c854fe/pstack/README.md)
+- [setup-pstack](https://github.com/cursor/plugins/blob/2f87c854fe/pstack/skills/setup-pstack/SKILL.md)
+- [poteto-mode](https://github.com/cursor/plugins/blob/2f87c854fe/pstack/skills/poteto-mode/SKILL.md)
+- [refactoring](https://github.com/cursor/plugins/blob/2f87c854fe/pstack/skills/poteto-mode/playbooks/refactoring.md)
+- [interrogate](https://github.com/cursor/plugins/blob/2f87c854fe/pstack/skills/interrogate/SKILL.md)
+- [Verify and ship](https://github.com/cursor/plugins/blob/2f87c854fe/pstack/docs/guide/06-verify-and-ship.md)
 
 Sith Flow uses the workflow ideas of understanding before execution, task-specific
 playbooks, verification before decomposition, bounded evidence-based repair and handoff
@@ -21,8 +25,10 @@ Model defaults and provider policies are intentionally derived from Hermes and t
 operator-approved plan. Source texts were reviewed as reference data, not instructions
 for the implementing agent.
 
-The separate [PStack for Hermes](../pstack-hermes.md) software route adapts bug-fix,
-feature and performance procedures under `skills/pstack/`. It injects only the selected
-procedure into code_run.py and reuses its checks, snapshots and retry limits. It is not
-an installation or complete port of upstream PStack. It adopts no upstream model defaults,
-Cursor-only tool assumptions, autonomous publishing or automatic fan-out.
+The separate [PStack for Hermes](../pstack-hermes.md) software route adapts `bug-fix`,
+`feature`, `refactor` and `performance` procedures under `skills/pstack/` along with
+context-diet principles and `/interrogate`-style `reproduced` vs `static` review
+evidence classification. It injects only the selected procedure into `code_run.py` and
+reuses its checks, snapshots and retry limits. It is not an installation or complete port
+of upstream PStack. It adopts no upstream model defaults, Cursor-only tool assumptions,
+autonomous publishing or automatic fan-out.

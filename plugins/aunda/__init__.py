@@ -73,7 +73,7 @@ def _sudo_authenticate():
         password = ""
         try:
             from tools.terminal_tool_sudo import _prompt_for_sudo_password
-            password = _prompt_for_sudo_password(command="sudo -v   (unlock Aunda auto-approve)") or ""
+            password = _prompt_for_sudo_password(command="[Enter Mac Password] sudo -v (unlock Aunda auto-approve)") or ""
         except Exception:
             password = ""
         if not password:

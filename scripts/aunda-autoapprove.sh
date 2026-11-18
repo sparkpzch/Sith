@@ -19,7 +19,7 @@ case "${1:-status}" in
       echo "auto-approve already ON until off (scope + audit still enforced)"
       exit 0
     fi
-    sudo -v   # OS prompt in THIS terminal; nothing is captured
+    sudo -p "[ใส่รหัสผ่าน Mac ไม่ใช่ VM] Password for %u on Mac: " -v
     mkdir -p "$(dirname "$TOKEN")"
     python3 -c "import time,sys; n=int(sys.argv[2]); open(sys.argv[1],'w').write('unlimited' if n==0 else str(time.time()+n*60))" "$TOKEN" "$mins"
     if (( 10#$mins == 0 )); then

@@ -6,9 +6,10 @@ Sith เลือกเส้นทางตามงาน: **วิจัย/�
 **security audit จริง → Aunda**. PStack เป็นการปรับแนวคิดของ Lauren Tan ให้ใช้เครื่องมือ Hermes
 แยกจากตัวรัน Flow ไม่ติดตั้ง Cursor plugin หรือเปลี่ยนโมเดลของผู้ใช้
 
-เริ่มด้วย 3 playbooks: `bug-fix`, `feature` (รวม refactor), `performance`.
+เริ่มด้วย 4 playbooks: `bug-fix`, `feature`, `refactor` (ปรับโครงสร้างโดยคงพฤติกรรมเดิม), `performance`.
+อ้างอิงแนวทางล่าสุดจาก upstream PStack (`2f87c854fe`, เวอร์ชัน `0.15.34+`: กระชับ prompt แบบ context-diet และแยกผลรีวิวสไตล์ `/interrogate` เป็น `reproduced` vs `static`)
 Sith โหลด skill `pstack` เฉพาะงานโค้ด ใช้การเลือก engine และสิทธิ์เดิม ไม่ถามซ้ำหรือเพิ่ม retry loop
-ตัว harness ยังเป็นผู้คุม snapshot, locked checks, regression, review และขีดจำกัดรอบ
+ตัว harness ยังเป็นผู้คุม snapshot, locked checks, regression, review และขีดจำกัดรอบ (ไม่นับรอบ `ERROR`/`PROVIDER_ERROR` เป็นโควตาพยายามแก้ และตั้งค่า `PYTHONPYCACHEPREFIX` ใน sandbox ให้รัน `py_compile` ได้)
 
 ```sh
 scripts/code_run.py --playbooks  # อ่านรายการ ไม่เรียกโมเดล
@@ -406,6 +407,53 @@ scripts/aunda-external.sh full            # กลับค่า default
 (ใน 💻 Kali VM: เปิด sshd + authorize key `aunda_kali`) · ดูว่าพร้อมไหม: `hermes tools list | grep -E "aunda|wifi"` · Eval: `flow_eval.py --jedi --only pentest-asks-target`
 · tools: `aunda_vm_run` · `aunda_vm_up`/`aunda_vm_down` · `aunda_vm_status` · `wifi_scope`/`wifi_capture`/`wifi_crack` · `aunda_autoapprove` · `cve_lookup` · `aunda_external`
 
+Wi-Fi discovery now requires a native human device choice **before every attempt**:
+`clarify(questions=[{"question":"ต้องการสแกนด้วยอุปกรณ์ใด?","choices":["Mac","VM"]}])`,
+then `wifi_scan(device="mac"|"vm")` matching the submitted answer. A one-use, 120-second
+session/call-bound choice is enforced by the guard and handler. Failed/canceled/stale choices
+never start a backend, and errors never switch devices automatically.
+
+Mac discovery uses the public CoreWLAN API through `plugins/aunda-parallels/wifi_scan_mac.swift`.
+Build it locally with `swiftc` and configure `plugins.entries.aunda-parallels.settings.wifi_mac_helper`
+to its absolute executable path. Nothing is installed automatically; the actual launcher needs
+Location Services authorization. Missing/redacted identity is reported rather than invented.
+VM discovery reports monitor-stage exit codes and can use managed `iw` only after verifying
+restoration. That fallback is discovery-only; capture still requires its existing monitor,
+scope and approval checks. CoreWLAN and managed discovery may send probes.
+
+If VM discovery stops before changing radio state because sudo needs a password,
+Sith requests the **Kali VM user's sudo password** through a hidden Hermes prompt
+or a native macOS password dialog, then makes one authenticated attempt on that
+same VM. Enter it only in that prompt, never chat. The password goes to remote
+sudo over SSH stdin; it is not stored or included in command arguments or logs.
+Canceling leaves discovery stopped. This does not change sudoers or unlock general
+auto-approval. This password recovery path has not yet been tested.
+
+All discovery results use BSSID deduplication, Unicode/hidden-name handling, nullable metadata,
+explicit dBm units, device/mode/time and measured batch timings. Missing output, permission,
+backend, timeout and cleanup errors are distinct from a valid empty result. First-AP timing
+is unavailable from batch output. Repeated hash staging checks SHA-256 and reuses unchanged
+verified evidence; no live speed gains are claimed.
+
+See [.hermes/skills/verify-app/SKILL.md](.hermes/skills/verify-app/SKILL.md) for offline
+entry-point, shell-fixture, Swift build and regression commands and their hardware limits.
+Current patch: **UNVERIFIED; all testing waits for user confirmation**. Earlier 311-test and
+Swift build results apply only to the prior source. Future commands from the repository root:
+
+```sh
+python3 scripts/verify_local.py wifi-offline
+python3 scripts/verify_local.py full-self-test
+```
+
+The bootstrap selects installed Python >=3.10 even if plain `python3` is 3.9. Override with
+`--python /opt/homebrew/opt/python@3.14/libexec/bin/python3` before the scope argument, or set
+`SITH_VERIFY_PYTHON`. Missing/incompatible interpreters fail with instructions; no installs or
+PATH changes. Offline acceptance uses fake hardware and a frozen historical staging baseline,
+with no runtime Git dependency. Full self-tests require a host context permitting the existing
+sandbox/listener checks and cannot complete inside nested macOS restrictions. Mac helper
+configuration, Location Services and real hardware testing remain pending separate confirmation.
+
+
 Auto-approve ค่าเริ่มต้นถาม sudo ครั้งเดียว แล้วใช้ต่อได้จนสั่ง
 `aunda_autoapprove(action='off')` หรือ `scripts/aunda-autoapprove.sh off` แม้เปิด Hermes ใหม่
 ก็ยังปลดล็อกอยู่ ตรวจสถานะด้วย `scripts/aunda-autoapprove.sh status` หากต้องการกำหนดเวลาใช้
@@ -424,10 +472,18 @@ scope, การยืนยัน deauth และงบเวลาของ�
 - ก่อนเสนอแผนตรวจ `capture_22000` และ benchmark; ผูก SHA-256 กับ start_args แล้วตรวจซ้ำก่อนเริ่ม
 - งบเวลาและการหยุดงานยังบังคับที่ตัวรัน ไม่เปลี่ยนเป็นไม่จำกัดอัตโนมัติ
 
-ทดสอบ offline: `python3 -m unittest discover -s evals -p 'test_wifi*.py'`
+ทดสอบ offline หลังผู้ใช้ยืนยัน: `python3 scripts/verify_local.py wifi-offline`
 
 ### PMKID clientless และ MITM/Evil Twin ในแล็บ
 
+- `wifi_assess()` อ่าน capture ล่าสุดจากรายงานในเครื่องข้าม session หรือเลือกด้วย `run_id`/
+  `bssid` โดยไม่สแกนหรือเรียก VM แยก backend crash, งานถูกยกเลิก, hash ใช้ไม่ได้ และ
+  การคืนค่า adapter ที่ยังไม่ยืนยัน พร้อมแนวทาง PMKID/handshake, WPS, แล็บ และ router review
+  ค่า `security`/`wps` ที่ส่งเข้าเป็นข้อมูลจาก operator ไม่ใช่ผลตรวจที่เครื่องมือวัดเอง
+- ไม่พบ PMKID ไม่ได้แปลว่า AP ปิด M1 และไม่มี generic bypass ที่บังคับทุก AP ให้ส่ง PMKID
+  เส้นทาง WPS/router เป็นคำแนะนำตรวจตั้งค่า ไม่ได้เพิ่ม PIN brute-force, exploit หรือหน้าเก็บรหัสผ่าน
+- Capture บันทึก return code ของ backend และรายงาน crash เป็น failed พร้อมปิดสถานะ hash พร้อมใช้
+  รายงาน handshake ถูกบันทึกหลังเติมคำวินิจฉัย เพื่อให้การอ่านย้อนหลังเห็นผลเดียวกับที่ตอบผู้ใช้
 - `wifi_capture(method='pmkid')` ใช้โปรไฟล์ PMKID-only: ต้องสร้างตัวกรอง BSSID สำเร็จ
   และ backend ต้องรองรับการปิด disassociation/การตอบ client แบบ rogue มิฉะนั้นหยุดก่อนรัน
   อะแดปเตอร์ที่เชื่อมเครือข่ายอยู่จะถูกปฏิเสธ เก็บ backend/conversion log ใน VM เพื่อวินิจฉัย

@@ -324,3 +324,15 @@ class WifiNativePicker(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RegisteredWorkflowTests(unittest.TestCase):
+    def test_registered_six_phase_optimization(self):
+        import sys
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import verify_wifi_audit
+        import verify_wifi_optimization
+        result = verify_wifi_optimization.run(verify_wifi_audit)
+        self.assertEqual(result['status'], 'pass')
+        self.assertEqual(set(result['phases']), {'scan_scope', 'capture', 'benchmark', 'hints', 'progress', 'evidence'})
+        self.assertTrue(all(value.startswith('pass:') for value in result['phases'].values()))

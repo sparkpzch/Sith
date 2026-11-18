@@ -126,8 +126,8 @@ report the error and ask the user — never fall back to building it yourself si
 
 # Coding supervision (code_run.py)
 For software implementation load the `pstack` skill, separate from Sith Flow. Select
-bug-fix, feature (also behavior-preserving refactors), or performance, and pass the matching
-`--playbook` to code_run.py. Add `--runtime-check` for a command that exercises the actual
+`bug-fix`, `feature`, `refactor` (behavior-preserving structural reshape), or `performance`,
+and pass the matching `--playbook` to code_run.py. Add `--runtime-check` for a command that exercises the actual
 user-facing behavior; unit tests alone do not prove a UI/CLI/API journey. Read only the
 chosen playbook and verification reference. Keep existing model choices, permissions and
 the harness round cap; PStack adds no separate approval menu or retry loop. A manual-only

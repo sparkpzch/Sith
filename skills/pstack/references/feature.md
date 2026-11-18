@@ -1,7 +1,7 @@
-# Feature or refactor
+# Feature
 
-1. Read the existing subsystem and its callers. State the observable behavior being added,
-   or preserved for a refactor, and its acceptance criteria.
+1. Read the existing subsystem and its callers. State the observable behavior being added
+   or changed and its acceptance criteria.
 2. Choose the core data shape and boundaries before writing logic. Prefer the smallest
    structure that fits the domain; remove obsolete paths when the task requires it.
 3. Record blocking prerequisites, independent workstreams and shared mutable files/state.

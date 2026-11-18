@@ -454,8 +454,8 @@ def run_cmd(cmd: str, cwd: Path, timeout: int = CHECK_TIMEOUT) -> dict:
     cwd = cwd.resolve()
     tmp = Path(os.environ.get("TMPDIR", "/tmp")).resolve()
     writable = [cwd, tmp, Path("/private/tmp"), Path("/private/var/folders")]
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
-               MPLBACKEND="Agg", CI="1", HFLOW_CHECK="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=str(tmp / "pycache"),
+               SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", MPLBACKEND="Agg", CI="1", HFLOW_CHECK="1")
     argv = ["/bin/bash", "-c", cmd]
     if shutil.which("sandbox-exec"):
         argv = ["sandbox-exec", "-p", sandbox_profile(writable)] + argv

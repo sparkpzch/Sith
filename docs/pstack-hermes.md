@@ -7,7 +7,8 @@ and its [MIT license](references/pstack-LICENSE.txt).
 
 ## Workflow
 
-1. Sith selects bug-fix, feature (including refactor), or performance from the request.
+1. Sith selects `bug-fix`, `feature`, `refactor` (behavior-preserving structural change), or
+   `performance` from the request.
    Read only the selected reference and verification contract. An explicit model selection
    is retained. Existing model selection/approval behavior remains authoritative.
 2. `code_run.py --playbook NAME` appends the procedure to every supported coding engine.
@@ -34,10 +35,11 @@ switches. After PASS they still protect existing behavior, but a new task must d
 its own runtime checks; prior proof does not establish the new goal. `--new` is not an
 automatic escape from a stopped task.
 
-The reviewer is asked for reproducible commands and observed/expected output for behavior
-claims, distinguishing reproduced findings from static concerns. Returned commands are
-not automatically executed. Static major concerns still trigger the normal review path;
-review text alone is never independent runtime evidence.
+The reviewer is asked for `/interrogate`-style evidence on each finding (`evidence_kind`:
+`reproduced` or `static`, plus `command`, `observed` and `expected` output), separating
+reproduced failures (`reproduced_blocking`) from unrun static concerns (`static_blocking`).
+Returned commands are not automatically executed. Static major concerns still trigger
+the normal review path unless noted; review text alone is never independent runtime evidence.
 
 ## Limits
 

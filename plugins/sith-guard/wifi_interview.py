@@ -20,7 +20,7 @@ def ap_question(options):
         if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bssid) or bssid in rows:
             continue
         label = (f"{clean(ap.get('essid') or '(hidden)')} | {bssid} | "
-                 f"ch {clean(ap.get('channel'))} | {clean(ap.get('privacy'))} | {clean(ap.get('power'))} dBm")
+                 f"ch {clean(ap.get('channel'))} | {clean(ap.get('privacy'))} | {clean(ap.get('signal', ap.get('power')))} {clean(ap.get('signal_unit') or 'dBm')}")
         labels.append(label)
         rows[bssid] = {**ap, "label": label}
     token = secrets.token_hex(16)
@@ -68,9 +68,10 @@ def install_ap_picker(module=None):
 
 AUDIT_OVERVIEW = """## สำหรับ WiFi Audit
 **สิ่งที่จะทำ**
-ตรวจอะแดปเตอร์/VM → สแกนแบบ passive → เลือก AP และยืนยันขอบเขต → ตรวจชนิดความปลอดภัย → เก็บหลักฐานเท่าที่จำเป็น → เสนอแผนทดสอบ offline พร้อมเวลา/ผลกระทบ → รออนุมัติ → สรุปผลและคืนค่าอะแดปเตอร์
+เลือก Mac/VM ผ่านเมนู native → ตรวจเครื่องที่เลือก → discovery (บาง backend ส่ง probe) → เลือก AP และยืนยันขอบเขต → ตรวจชนิดความปลอดภัย → เก็บหลักฐานเท่าที่จำเป็น → เสนอแผนทดสอบ offline พร้อมเวลา/ผลกระทบ → รออนุมัติ → สรุปผลและคืนค่าอะแดปเตอร์
 
 **สิ่งที่จะเกิดขึ้น**
+- Mac ใช้ CoreWLAN; managed iw/CoreWLAN อาจส่ง probe และผล discovery ไม่ยืนยันความพร้อม capture
 - Kali VM ใช้ USB Wi-Fi adapter ใน monitor mode; อะแดปเตอร์นั้นอาจใช้เชื่อมต่ออินเทอร์เน็ตตามปกติไม่ได้ชั่วคราว
 - เก็บ capture ในเครื่อง; ถ้าทดสอบ offline บน Mac จะคัดลอก capture มาใช้และใช้ทรัพยากร CPU/GPU ตามงบที่อนุมัติ
 

@@ -9,7 +9,9 @@ review your diff. Your report is never taken on trust — only the files are.
 ## Loop
 When a PStack for Hermes playbook is appended to the task, follow that selected procedure
 within this working agreement. For bug fixes reproduce on the original surface; for
-features exercise the actual journey; for performance record equivalent before/after runs.
+features exercise the actual journey; for refactors pin the behavior contract first,
+subtract dead code before adding structure, and prove equivalence; for performance record
+equivalent before/after runs.
 Use the project's existing verification guide/harness, or add a focused helper and guide
 when needed. Missing browser/runtime support is an explicit verification gap. Do not call
 code_run.py recursively, spawn another retry loop, or treat a self-reported success as

@@ -6,6 +6,8 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
+import subprocess
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "aunda-parallels" / "__init__.py"
@@ -267,7 +269,16 @@ class CrackBackend(unittest.TestCase):
         # stub the backend exec: report 1 MH/s + a 1000-line wordlist + 10 rules
         orig = ap._crack_exec
         canned = ("BENCH:\nSpeed.#1.: 1.0 MH/s\nENDBENCH\nWLN=1000\nRULEN=10\n")
-        ap._crack_exec = lambda ctx, backend, script, timeout: type("P", (), {"stdout": canned, "stderr": ""})()
+        fixture_home = tempfile.TemporaryDirectory(prefix='wifi-methods-')
+        self.addCleanup(fixture_home.cleanup)
+        environment = mock.patch.dict(os.environ, {'HOME': fixture_home.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+        def transport(ctx, backend, script, timeout):
+            output = ('WIFI_BENCH_ID\n/fixture/hashcat\nvTEST\nDEVICES\nDevice: synthetic GPU\n'
+                      if 'WIFI_BENCH_ID' in script else canned)
+            return subprocess.CompletedProcess([], 0, output, '')
+        ap._crack_exec = transport
         self.addCleanup(lambda: setattr(ap, "_crack_exec", orig))
         res = ap._crack_methods(None, "mac", "hashcat", "--backend-ignore-metal",
                                 "~/wl", "r", "Jpn", [8], ["wordlist", "digits"])
@@ -319,18 +330,22 @@ class WifiScanPicker(unittest.TestCase):
     CSV = ResolveEssidToBssid.CSV
 
     def setUp(self):
-        self.orig_scan, self.orig_scope = ap._scan_aps, ap._wifi_scope
-        ap._scan_aps = lambda ctx, iface, duration=20: (ap._parse_ap_csv(self.CSV), "")
-        ap._wifi_scope = lambda: set()
-        self.addCleanup(lambda: setattr(ap, "_scan_aps", self.orig_scan))
-        self.addCleanup(lambda: setattr(ap, "_wifi_scope", self.orig_scope))
+        from unittest import mock
+        self.stack = __import__('contextlib').ExitStack()
+        self.addCleanup(self.stack.close)
+        fixture_home = self.stack.enter_context(tempfile.TemporaryDirectory(prefix='wifi-picker-'))
+        self.stack.enter_context(mock.patch.dict(os.environ, {'HOME': fixture_home}))
+        self.stack.enter_context(mock.patch.object(ap, '_wifi_scope', return_value=set()))
+        self.stack.enter_context(mock.patch.object(ap, '_audit'))
+        import subprocess
+        output = 'MODE=monitor\nCSV_BEGIN\n' + self.CSV + '\nCSV_END\nSCAN_DONE=yes\nCLEANUP=ok\n'
+        self.stack.enter_context(mock.patch.object(ap, '_ssh_exec', return_value=subprocess.CompletedProcess([], 0, output, '')))
 
     def _scan(self):
-        class C:  # a ctx stub: VM reachable, default iface
+        class C:
             def get_config(self, k, default=None): return default
-        ap._vm_reachable = lambda ctx: (True, "ok")
-        self.addCleanup(lambda: None)
-        return json.loads(ap.wifi_scan(ctx=C(), args={}))
+        token = ap._scan.grant('picker', 'vm', 'fixture-call')
+        return json.loads(ap.wifi_scan(ctx=C(), args={'device': 'vm', '_scan_ticket': token}, session_id='picker', tool_call_id='fixture-call'))
 
     def test_returns_pickable_options_strongest_first(self):
         res = self._scan()
@@ -340,7 +355,7 @@ class WifiScanPicker(unittest.TestCase):
         self.assertIn("bssid", res["options"][0])
 
     def test_marks_in_scope_targets(self):
-        ap._wifi_scope = lambda: {"jpn_5.g"}
+        ap._wifi_scope.return_value = {'jpn_5.g'}
         res = self._scan()
         jpn5 = [o for o in res["options"] if o["essid"] == "Jpn_5.G"][0]
         self.assertTrue(jpn5["in_scope"])
@@ -379,13 +394,12 @@ class CaptureDetached(unittest.TestCase):
         self.assertIn("STARTED", s)
 
     def test_meta_roundtrip_and_path_guard(self):
-        rid = "deadbeef1234"
-        ap._cap_meta_save(rid, {"bssid": "aa:bb", "method": "pmkid"})
-        self.assertEqual((ap._cap_meta_load(rid) or {}).get("method"), "pmkid")
-        p = ap._cap_meta_path(rid)
-        if p and p.exists():
-            p.unlink()
-        self.assertIsNone(ap._cap_meta_path("../etc/passwd"))
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
+            rid = 'deadbeef1234'
+            ap._cap_meta_save(rid, {'bssid': 'aa:bb', 'method': 'pmkid'})
+            self.assertEqual((ap._cap_meta_load(rid) or {}).get('method'), 'pmkid')
+            self.assertIsNone(ap._cap_meta_path('../etc/passwd'))
 
     def _patch(self):
         o = (ap._save_artifact, ap._audit, ap._vm_name)
@@ -417,6 +431,19 @@ class CaptureDetached(unittest.TestCase):
                        {"method": "pmkid", "bssid": "x", "essid": "", "chan": 6}))
         self.assertTrue(r["pmkid_captured"])
         self.assertEqual(r["method"], "pmkid")
+
+    def test_failed_capture_cannot_advertise_usable_hash(self):
+        from unittest.mock import patch
+        class C:
+            def get_config(self, key, default=None): return default
+        for diagnostics in ('RC=134\n', 'Aborted\n', 'ERROR=capture_backend_failed\n'):
+            with patch.object(ap, '_save_artifact') as save, patch.object(ap, '_audit'):
+                result = json.loads(ap._capture_finish(C(), 'abc123', 's', '/tmp/test',
+                    'SEEN=yes\nHASH22000=yes\n' + diagnostics + '__CAP_DONE__', {}))
+                self.assertEqual(result['state'], 'failed')
+                self.assertFalse(result['hash22000_ready'])
+                self.assertIsNone(result['capture_22000'])
+                self.assertEqual(save.call_args.args[2], result)
 
 
 class RunsOnBadge(unittest.TestCase):

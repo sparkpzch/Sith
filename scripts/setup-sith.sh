@@ -100,6 +100,23 @@ else
   hermes plugins disable aunda-parallels >/dev/null 2>&1 || true
 fi
 
+# Aunda (Parallels) — Build the Mac Wi-Fi scan helper (CoreWLAN) if the source exists.
+# The binary is built to ~/.local/bin/wifi_scan_mac and its absolute path is recorded
+# in the plugin config (wifi_mac_helper). Location Services permission for the actual
+# launcher is a manual step the operator must grant; this setup only compiles and configures.
+if [[ -f "$ROOT/plugins/aunda-parallels/wifi_scan_mac.swift" ]]; then
+  MAC_HELPER_BIN="$HOME/.local/bin/wifi_scan_mac"
+  mkdir -p "$HOME/.local/bin"
+  echo "  Building wifi_scan_mac.swift..."
+  if swiftc -module-cache-path /tmp/sith-wifi-swift-cache "$ROOT/plugins/aunda-parallels/wifi_scan_mac.swift" -o "$MAC_HELPER_BIN" 2>/dev/null; then
+    hermes config set plugins.entries.aunda-parallels.settings.wifi_mac_helper "$MAC_HELPER_BIN" >/dev/null
+    echo "✓ Mac Wi-Fi scan helper built and configured at $MAC_HELPER_BIN"
+    echo "  (Remember: grant Location Services to the actual Hermes launcher in System Settings > Privacy & Security > Location Services)"
+  else
+    echo "✗ Failed to build wifi_scan_mac.swift (see swiftc output above). Mac Wi-Fi scan will remain unsupported."
+  fi
+fi
+
 # Skills live in this repo and are loaded in place (edits apply without reinstalling).
 # Folders that no longer exist (an old location of this repo) are dropped.
 skills_dir="$ROOT/skills"

@@ -58,6 +58,15 @@ import re
 import time
 from pathlib import Path
 
+import sys
+
+_scan_name = 'sith_wifi_scan'
+if _scan_name not in sys.modules:
+    _scan_spec = importlib.util.spec_from_file_location(_scan_name, Path(__file__).parent.parent / 'aunda-parallels' / 'wifi_scan.py')
+    sys.modules[_scan_name] = importlib.util.module_from_spec(_scan_spec)
+    _scan_spec.loader.exec_module(sys.modules[_scan_name])
+wifi_scan_choice = sys.modules[_scan_name]
+
 _wifi_spec = importlib.util.spec_from_file_location("sith_wifi_interview", Path(__file__).with_name("wifi_interview.py"))
 wifi_form = importlib.util.module_from_spec(_wifi_spec)
 _wifi_spec.loader.exec_module(wifi_form)
@@ -604,7 +613,7 @@ _state: dict[str, dict] = {}
 
 
 def _sid(kw: dict) -> str:
-    return kw.get("session_id") or kw.get("task_id") or ""
+    return kw.get("session_id") or kw.get("session_key") or kw.get("task_id") or ""
 
 
 def _st(sid: str) -> dict:
@@ -617,12 +626,12 @@ _WIFI_AUDIT = re.compile(r"(?:hack|audit|test|recover|กู้รหัส|ท�
 
 def _wifi_request(text):
     return bool(_WIFI_AUDIT.search(text) and not re.search(r"อธิบาย|explain|workflow|how.*work|แก้.*เมนู|ปรับ.*เมนู", text, re.I))
-_WIFI_FIELDS = ("capture", "capture_is_local", "capture_sha256", "backend", "attack", "mask", "mask_charset", "phase_order",
+_WIFI_FIELDS = ("initial_wait", "benchmark_key", "capture", "capture_is_local", "capture_sha256", "backend", "attack", "mask", "mask_charset", "phase_order",
                 "words", "wordlist", "rule", "essid", "digit_len", "max_runtime", "phase_runtime")
 
 
 def _wifi_params(args):
-    defaults = {"capture_is_local": False, "backend": "mac", "attack": "auto", "max_runtime": 1800,
+    defaults = {"initial_wait": 0, "capture_is_local": False, "backend": "mac", "attack": "auto", "max_runtime": 1800,
                 "phase_runtime": 600}
     out = {key: args.get(key, defaults.get(key)) for key in _WIFI_FIELDS}
     for key in ("phase_order", "words"):
@@ -639,6 +648,8 @@ def _wifi_user_turn(st, msg, history):
     """Observe task entry and exact-plan chat approval; Hermes owns conversation state."""
     history = history or []
     turn = (msg, sum(1 for m in history if isinstance(m, dict) and m.get("role") == "user"))
+    if st.get("wifi_turn") != turn:
+        st["wifi_action_approved"] = False
     st["wifi_turn"] = turn
     if _wifi_request(msg) and not st.get("wifi_active"):
         st["wifi_active"] = True
@@ -687,8 +698,49 @@ def _wifi_plan_question(plan):
 
 
 def _wifi_before(st, tool_name, args, call_id=None):
+    action_plan = st.get('wifi_action_plan')
+    if tool_name == 'clarify' and action_plan:
+        text = str(args.get('questions', []))
+        if action_plan['id'] in text:
+            if not call_id:
+                return {'action': 'block', 'message': '[sith-guard] Wi-Fi confirmation needs a tool call identity.'}
+            q = {'question': action_plan['question'], 'choices': ['Confirm exact plan', 'Cancel']}
+            st['wifi_action_menu'] = {**q, 'call_id': call_id, 'id': action_plan['id']}
+            st['wifi_action_approved'] = False
+            return {'action': 'modify', 'args': {'questions': [q]}}
+    if action_plan and tool_name == action_plan['tool'] and args.get('action') == action_plan['args'].get('action'):
+        if (st.get('wifi_action_approved') and time.monotonic() - action_plan['created'] <= 120
+                and args == action_plan['args']):
+            st['wifi_action_approved'] = False
+            token = wifi_scan_choice.action_grant(st.get('wifi_scan_session'), tool_name, args)
+            return {'action': 'modify', 'args': {**args, '_approval_ticket': token}}
+        if tool_name in ('wifi_capture', 'wifi_hints') or args == action_plan['args']:
+            return {'action': 'block', 'message': '[sith-guard] Confirm the exact current Wi-Fi plan; changed, stale or canceled plans cannot execute.'}
+    if tool_name == 'wifi_scan':
+        st.pop('wifi_aps', None)
+        st.pop('wifi_ap_menu', None)
+        st.pop('wifi_scope_prefill', None)
+        st['wifi_active'] = True
+        choice = st.pop('wifi_scan_choice', None)
+        if (not choice or choice['expires'] < time.monotonic()
+                or args.get('device') != choice['device'] or not call_id):
+            return {'action': 'block', 'message': '[sith-guard] Before scanning, ask clarify with the question ต้องการสแกนด้วยอุปกรณ์ใด? and choices Mac / VM. Wait for the human answer; retry selection after cancellation, expiry or device mismatch.'}
+        token = wifi_scan_choice.grant(st.get('wifi_scan_session'), choice['device'], call_id)
+        if not token:
+            return {'action': 'block', 'message': '[sith-guard] Scan needs an identified session and tool call; ask the device question again.'}
+        return {'action': 'modify', 'args': {**args, '_scan_ticket': token}}
+    if tool_name == 'clarify':
+        questions = args.get('questions') or []
+        if any(isinstance(q, dict) and q.get('question') == wifi_scan_choice.QUESTION for q in questions):
+            st.pop('wifi_scan_choice', None)
+            if not call_id:
+                return {'action': 'block', 'message': '[sith-guard] Device selection requires a tool call identity.'}
+            question = {'question': wifi_scan_choice.QUESTION, 'choices': wifi_scan_choice.CHOICES}
+            st['wifi_scan_menu'] = {'question': question['question'], 'call_id': call_id, 'expires': time.monotonic() + 120}
+            return {'action': 'modify', 'args': {'questions': [question]}}
+
     if (st.get("wifi_active") or st.get("wifi_decision") == "started") and tool_name in ("terminal", "aunda_vm_run") and re.search(r"\bhashcat\b", str(args.get("command", ""))):
-        return {"action": "block", "message": "[sith-guard] Use wifi_crack with its confirmed plan; do not bypass execution approval."}
+        return {"action": "block", "message": "[sith-guard] Use wifi_crack advise to obtain a ready plan, show its native confirmation menu, then start with the exact confirmed start_args. Poll status/cancel for an existing job; do not bypass execution approval."}
     if tool_name == "clarify" and st.get("wifi_active"):
         questions = args.get("questions") or []
         text = " ".join(str(q.get("question", "")) for q in questions if isinstance(q, dict))
@@ -701,7 +753,10 @@ def _wifi_before(st, tool_name, args, call_id=None):
         # Presentation adapter only, invoked when Hermes actually asks for an AP.
         if st.get("wifi_aps") and re.search(r"เลือก.*(?:\bAP\b|Wi.?Fi|เครือข่าย)|select.*(?:\bAP\b|network)", text, re.I):
             if wifi_form.install_ap_picker():
-                question, _ = wifi_form.ap_question(st["wifi_aps"])
+                question, rows = wifi_form.ap_question(st["wifi_aps"])
+                st['wifi_ap_menu'] = {'question': question['question'], 'choices': question['choices'],
+                                      'rows': rows, 'call_id': call_id, 'created': time.monotonic(),
+                                      'scan_id': st.get('wifi_scan_id')}
                 return {"action": "modify", "args": {"questions": [question]}}
         # Skip the unrelated coding-chat one-question limit; never replace interviews,
         # rewrite hints, remember a cancelled form or require magic resume words.
@@ -947,8 +1002,9 @@ def on_pre_llm_call(**kw):
         return {"context": (
             f"[sith-guard] The user already chose {who} for this task. Do not ask again and do not call "
             "clarify. Your next tool call is a terminal command (timeout=1800): "
-            f"`{CODE_RUN} --workdir <project folder> --model {model} --check \"<cmd>\" ... "
-            "<<'BRIEF' ... BRIEF` (at least one --check that proves the work). A check must FAIL when "
+            f"`{CODE_RUN} --workdir <project folder> --model {model} --playbook <bug-fix|feature|refactor|performance> "
+            "--check \"<cmd>\" --runtime-check \"<behavior cmd>\" ... "
+            "<<'BRIEF' ... BRIEF` (at least one --check and, with --playbook, a --runtime-check that proves real behavior). A check must FAIL when "
             "the work is missing or broken: `test -s index.html && node --check game.js`, `grep -q`, a "
             "test run — never `ls`, `|| true`, or a server like `python3 -m http.server`. New project: create "
             "`~/Downloads/_Work/Sith/runs/<YYYYmmdd-HHMMSS>-<slug>/` first. The harness snapshots the folder (undo), "
@@ -960,6 +1016,7 @@ def on_pre_llm_call(**kw):
 
 def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
     st, args = _st(_sid(kw)), args or {}
+    st["wifi_scan_session"] = _sid(kw)
     flow_block = flow_ui.before(tool_name, args)
     if flow_block:
         return flow_block
@@ -1064,6 +1121,22 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
         # never consumed the pending form or started/replaced an approved plan.
         if kw.get("status") == "blocked" or (data.get("error") and "[sith-guard]" in str(data["error"])):
             return
+    if (tool_name == 'clarify' and st.get('wifi_scan_menu')
+            and st['wifi_scan_menu']['call_id'] == kw.get('tool_call_id')):
+        menu = st['wifi_scan_menu']
+        st.pop('wifi_scan_menu', None)
+        st.pop('wifi_scan_choice', None)
+        data = _wifi_data(result)
+        replies = data.get('responses', [])
+        if (menu['expires'] >= time.monotonic() and data.get('outcome') == 'submitted'
+                and len(replies) == 1 and isinstance(replies[0], dict)
+                and replies[0].get('question') == menu['question']
+                and replies[0].get('status') == 'answered'
+                and replies[0].get('choices_offered') == wifi_scan_choice.CHOICES
+                and wifi_form._clean(replies[0].get('user_response')) in wifi_scan_choice.CHOICES):
+            st['wifi_scan_choice'] = {'device': wifi_form._clean(replies[0]['user_response']).lower(),
+                                      'expires': menu['expires']}
+        return
     if tool_name == "clarify" and flow_ui.receive(args, result, kw):
         return
     if tool_name == "sith_flow":
@@ -1073,9 +1146,47 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
         except (TypeError, ValueError):
             pass
         return
+    if tool_name == 'clarify' and st.get('wifi_action_menu'):
+        menu = st['wifi_action_menu']
+        if menu['call_id'] == kw.get('tool_call_id'):
+            st.pop('wifi_action_menu', None)
+            data = _wifi_data(result)
+            replies = data.get('responses', [])
+            plan = st.get('wifi_action_plan') or {}
+            st['wifi_action_approved'] = bool(data.get('outcome') == 'submitted' and len(replies) == 1
+                and replies[0].get('question') == menu['question'] and replies[0].get('status') == 'answered'
+                and replies[0].get('choices_offered') == menu['choices']
+                and wifi_form._clean(replies[0].get('user_response')) == 'Confirm exact plan'
+                and plan.get('id') == menu['id'] and time.monotonic() - plan['created'] <= 120)
+            return
+    if tool_name == 'clarify' and st.get('wifi_ap_menu'):
+        menu = st['wifi_ap_menu']
+        if menu['call_id'] == kw.get('tool_call_id'):
+            st.pop('wifi_ap_menu', None)
+            st.pop('wifi_scope_prefill', None)
+            data = _wifi_data(result)
+            replies = data.get('responses', [])
+            if (data.get('outcome') == 'submitted' and len(replies) == 1
+                    and replies[0].get('question') == menu['question'] and replies[0].get('status') == 'answered'
+                    and replies[0].get('choices_offered') == menu['choices']
+                    and time.monotonic() - menu['created'] <= 120):
+                answer = wifi_form._clean(replies[0].get('user_response'))
+                row = next((row for row in menu['rows'].values() if row['label'] == answer), None)
+                if row and wifi_scan_choice.scan_options(_sid(kw), menu['scan_id']):
+                    st['wifi_scope_prefill'] = {'action': 'prefill', 'scan_id': menu['scan_id'], 'target': row['bssid']}
+            return
+    data = _wifi_data(result)
+    if data.get('approval_kind') and data.get('plan_id') and data.get('start_args'):
+        st['wifi_active'] = True
+        st['wifi_action_approved'] = False
+        st['wifi_action_plan'] = {'id': data['plan_id'], 'tool': tool_name, 'args': data['start_args'],
+                                  'question': data['confirmation'], 'created': time.monotonic()}
     if tool_name == "wifi_scan":
         data = _wifi_data(result)
+        st.pop('wifi_aps', None)
+        st.pop('wifi_scope_prefill', None)
         if not data.get("error"):
+            st['wifi_scan_id'] = data.get('run_id')
             st["wifi_active"] = True
             st["wifi_aps"] = data.get("options", [])
         return
@@ -1103,6 +1214,9 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
     if tool_name == "wifi_crack":
         call, data = args or {}, _wifi_data(result)
         if not data or data.get("error"):
+            if call.get('action', 'start') == 'start':
+                st['wifi_approved'] = False
+                st.pop('wifi_plan', None)
             return
         if call.get("action") == "advise" and data.get("plan_id") and data.get("start_args"):
             st["wifi_active"] = True
@@ -1180,6 +1294,9 @@ def on_transform_tool_result(tool_name: str = "", args: dict | None = None, resu
         return None
     if tool_name == "wifi_crack" and (args or {}).get("action", "start") != "advise":
         return None
+    if tool_name == 'clarify' and st.get('wifi_scope_prefill'):
+        return json.dumps({**_wifi_data(result), 'scope_prefill': st['wifi_scope_prefill'],
+                           'scope_authorized': False}, ensure_ascii=False)
     next_step = _wifi_next(st)
     if not next_step:
         return None

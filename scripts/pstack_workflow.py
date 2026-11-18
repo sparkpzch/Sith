@@ -9,6 +9,7 @@ REFERENCES = ROOT / "skills" / "pstack" / "references"
 PLAYBOOKS = {
     "bug-fix": "Reproduce the defect, identify its cause, fix and repeat the original journey.",
     "feature": "Understand the subsystem, choose the data shape, implement and exercise the feature.",
+    "refactor": "Pin the behavior contract, subtract dead structure, reshape and prove equivalence.",
     "performance": "Measure a baseline, test a bottleneck hypothesis and compare equivalent runs.",
 }
 

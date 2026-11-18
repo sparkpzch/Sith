@@ -1,0 +1,18 @@
+BSS 02:11:22:33:44:55(on wlan9)
+	freq: 2412
+	signal: -41.00 dBm
+	SSID: ทดสอบ, บ้าน
+	RSN:
+		Authentication suites: PSK SAE
+BSS 02:11:22:33:44:55(on wlan9)
+	freq: 2412
+	signal: -42.00 dBm
+	SSID: ทดสอบ, บ้าน
+BSS 02:11:22:33:44:56(on wlan9)
+	freq: 5180
+	signal: -1.00 dBm
+	SSID: ทดสอบ, บ้าน
+BSS 02:11:22:33:44:57(on wlan9)
+	freq: 5955
+	signal: 0.00 dBm
+	SSID:

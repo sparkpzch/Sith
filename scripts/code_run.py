@@ -165,14 +165,18 @@ def last_session(workdir: Path) -> str:
     return max(found)[2] if found else ""
 
 
+NON_ATTEMPT_VERDICTS = {"PLAN_READY", "CANCELLED", "ERROR", "PROVIDER_ERROR", "PROVIDER_DOWN",
+                        "LIMIT", "NOT_LOGGED_IN", "ENGINE_UNSUPPORTED", "BUSY", "DRY_RUN"}
+
+
 def task_runs(runs: list[dict]) -> int:
-    """Runs since the last PASS — the round cap is per task, not per session. Planning runs and
-    cancelled runs do not count."""
+    """Runs since the last PASS — the round cap is per task, not per session. Planning runs,
+    cancelled runs and pre-execution/provider errors do not count."""
     n = 0
     for run in reversed(runs):
         if run.get("verdict") == "PASS":
             break
-        if run.get("verdict") not in ("PLAN_READY", "CANCELLED"):
+        if run.get("verdict") not in NON_ATTEMPT_VERDICTS:
             n += 1
     return n
 
@@ -1065,12 +1069,14 @@ def review(implementer: engines.Engine, spec: str, workdir: Path, before: str, a
     diff = snapshot.patch(workdir, before, after, limit=40_000)
     prompt = REVIEW_PROMPT.format(brief=brief[:6000], checks="\n".join(checks) or "(none)", diff=diff)
     if pstack:
-        prompt += ("\nPStack evidence: for each behavior claim include evidence_kind (reproduced or static), "
-                   "command, observed and expected output. Use reproduced only if you actually ran it "
-                   "against this revision. Missing runtime access is a gap, not a pass. "
-                   "Keep static concerns labeled; never fabricate execution. Do not start another coding loop.\n")
+        prompt += ("\nPStack /interrogate evidence: in each finding JSON object include "
+                   "\"evidence_kind\": \"reproduced\" | \"static\", \"command\": \"...\", "
+                   "\"observed\": \"...\", \"expected\": \"...\". Use \"reproduced\" only if you actually "
+                   "executed the command against this revision and observed the failure. Missing runtime "
+                   "access is a gap, not a pass. Keep unrun concerns labeled \"static\"; never fabricate "
+                   "execution. Do not start another coding loop.\n")
     if rev.kind == "hermes":
-        engines.point_coder(rev)
+        engines.point_coder(rev, timeout=600)
     cmd, stdin = engines.build(rev, prompt, workdir, max_turns=12, timeout=600, read_only=True)
     progress.say(f"🔍 review โดย {rev.label}")
     data, _, err = run_engine(rev, cmd, stdin, workdir, 600, progress)
@@ -1086,6 +1092,13 @@ def review(implementer: engines.Engine, spec: str, workdir: Path, before: str, a
     findings = [f for f in parsed.get("findings") or [] if isinstance(f, dict)]
     out["findings"] = findings
     out["blocking"] = [f for f in findings if str(f.get("severity", "")).lower() in ("blocker", "major")]
+    if pstack:
+        out["reproduced_blocking"] = [
+            f for f in out["blocking"] if str(f.get("evidence_kind", "")).lower() == "reproduced"
+        ]
+        out["static_blocking"] = [
+            f for f in out["blocking"] if str(f.get("evidence_kind", "")).lower() != "reproduced"
+        ]
     out["verdict"] = "changes" if out["blocking"] else "approve"
     progress.say(f"🔍 review: {out['verdict']} · {len(out['blocking'])} blocking / {len(findings)} findings")
     return out
@@ -1366,7 +1379,7 @@ def run_task(args, cfg: dict, wanted: engines.Engine, workdir: Path, brief: str,
     if baseline:
         progress.say("baseline tests: " + ", ".join(f"{'✓' if ok else '✗'} {c}" for c, ok in baseline.items()))
     if engine.kind == "hermes":
-        note = engines.point_coder(engine)
+        note = engines.point_coder(engine, timeout=timeout)
         if note:
             progress.say("⚙ " + note)
     system_extra, prefix = project_rules(workdir, engine)

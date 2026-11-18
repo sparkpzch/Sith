@@ -1,6 +1,6 @@
 ---
 name: pstack
-description: "Run software bug fixes, features and performance work using PStack engineering playbooks adapted for Hermes and code_run.py. Research/report teams use hermes-flow; live security audits use Aunda."
+description: "Run software bug fixes, features, refactors and performance work using PStack engineering playbooks adapted for Hermes and code_run.py. Research/report teams use hermes-flow; live security audits use Aunda."
 ---
 
 # PStack for Hermes
@@ -10,8 +10,8 @@ for software implementation. Explanations and short snippets stay in chat. Read 
 relevant playbook, not every reference:
 
 - Defect or regression: [bug-fix](references/bug-fix.md), `--playbook bug-fix`.
-- New behavior or behavior-preserving refactor: [feature](references/feature.md),
-  `--playbook feature`; state which behavior must remain unchanged for a refactor.
+- New or changed behavior: [feature](references/feature.md), `--playbook feature`.
+- Behavior-preserving structural change: [refactor](references/refactor.md), `--playbook refactor`.
 - Measured slowness: [performance](references/performance.md), `--playbook performance`.
 
 Honor an explicit route and model. If the user asks Flow to implement software, explain

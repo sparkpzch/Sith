@@ -214,8 +214,11 @@ def usable(cfg: dict[str, str] | None = None, quick: bool = True) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- hermes: point the coder profile
-def point_coder(engine: Engine) -> str:
+def point_coder(engine: Engine, *, timeout: int = 900) -> str:
     """Point profile flow-coder at the engine's preset (skipped when it already is). Returns a note."""
+    # Gateway sessions read their budget from the coder profile. The former
+    # --run-budget CLI flag is rejected; keep the budget even on a cached route.
+    flow_models.config_set(CODER_PROFILE, "agent.run_budget_seconds", str(max(60, timeout - 30)))
     want = {"preset": engine.preset, "model": engine.model, "base_url": engine.info.get("base_url", "")}
     try:
         if json.loads(POINTED.read_text(encoding="utf-8")) == want:
@@ -266,10 +269,12 @@ def build(engine: Engine, brief: str, workdir: Path, *, resume: str = "", tools:
         return cmd, None
     if engine.kind == "hermes":
         cmd = ["hermes", "-p", CODER_PROFILE, "chat", "--query-file", "-", "--format", "stream-json",
-               "--in", str(workdir), "--max-turns", str(max_turns), "--run-budget", str(max(60, timeout - 30)),
-               "--source", "code_run"]
+               "--in", str(workdir), "--max-turns", str(max_turns)]
+        # Let the CLI negotiate its finite-run source with the gateway. Custom
+        # source labels such as code_run are not in the gateway's vocabulary.
         if resume:
-            cmd += ["--resume", resume, "--no-restore-cwd"]
+            # --in already supplies the cwd; gateway resumes preserve frozen cwd.
+            cmd += ["--resume", resume]
         return cmd, brief
     # codex
     conf = ["-c", f'sandbox_mode="{"read-only" if read_only else "workspace-write"}"',
@@ -395,8 +400,9 @@ class Adapter:
         return []
 
 
-PROVIDER_ERROR = re.compile(r"\b(5\d\d|bad gateway|service unavailable|connection (refused|reset|error)|timed? ?out|"
-                            r"concurrency_limit|quota|rate.?limit|overloaded|no llm provider|unreachable)\b", re.I)
+PROVIDER_ERROR = re.compile(r"\b(429|5\d\d|bad gateway|service unavailable|connection (refused|reset|error)|timed? ?out|"
+                            r"concurrency_limit|quota|rate.?limit(?:ed|ing)?|too many requests|"
+                            r"overloaded|no llm provider|unreachable)\b", re.I)
 
 
 def provider_error(text: str) -> bool:

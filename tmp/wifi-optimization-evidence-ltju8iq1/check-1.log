@@ -1,0 +1,2 @@
+<unknown>:0: error: error opening '/Users/pjirawat/.cache/clang/ModuleCache/Swift-XCRYIKL3VII2.swiftmodule' for output: /Users/pjirawat/.cache/clang/ModuleCache: Operation not permitted
+<unknown>:0: error: unable to load standard library for target 'arm64-apple-macosx27.2.0'
