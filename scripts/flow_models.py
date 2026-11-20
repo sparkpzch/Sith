@@ -165,6 +165,7 @@ def jedi_model() -> dict[str, str]:
         "provider": config_get("default", "model.provider"),
         "model": config_get("default", "model.default"),
         "base_url": config_get("default", "model.base_url"),
+        "api_mode": config_get("default", "model.api_mode"),
         "api_key": raw_model_api_key(HERMES_HOME / "config.yaml"),
         "reasoning": config_get("default", "agent.reasoning_effort"),
         "key_env": "",
@@ -538,16 +539,37 @@ def plan_set(items: list[str]) -> dict[str, str]:
     return changes
 
 
+def sync_provider_plugin(profile: str, provider: str) -> None:
+    """Mirror a root-installed provider plugin (e.g. antigravity-oauth) into a worker profile."""
+    if not provider or profile == "default":
+        return
+    src = HERMES_HOME / "plugins" / provider
+    if not src.is_dir():
+        return
+    dst = HERMES_HOME / "profiles" / profile / "plugins" / provider
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_symlink() and not dst.exists():
+        dst.unlink()
+    if not dst.exists():
+        dst.symlink_to(src)
+    hermes(profile, "plugins", "enable", provider)
+
+
 def apply_jedi_to(profile: str, info: dict[str, str]) -> str:
     """Copy Sith's model + credentials into a worker profile."""
     env_path = Path(hermes(profile, "config", "env-path").stdout.strip())
     root_env = read_env_file(HERMES_HOME / ".env")
+    sync_provider_plugin(profile, info["provider"])
     config_set(profile, "model.provider", info["provider"])
     config_set(profile, "model.default", info["model"])
     if info["base_url"]:
         config_set(profile, "model.base_url", info["base_url"])
     else:
         config_unset(profile, "model.base_url")
+    if info.get("api_mode"):
+        config_set(profile, "model.api_mode", info["api_mode"])
+    else:
+        config_unset(profile, "model.api_mode")
 
     copied: list[str] = []
     ref = re.fullmatch(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}", info["api_key"] or "")

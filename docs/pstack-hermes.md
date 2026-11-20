@@ -51,9 +51,25 @@ Evidence is per-run, not a promise about later edits. Missing browser binaries, 
 GUI access or manual-only journeys remain explicit gaps; do not relax the sandbox.
 
 This initial adaptation does not add automatic swarms, multi-model design tournaments,
-PR/CI watchers, shipping, scheduling or an upstream plugin updater. It does not authorize
-network writes, new providers, publishing or security tests. Broader upstream skills can
-be adapted later without changing the separation between Flow and software workflows.
+PR/CI watchers, shipping, scheduling or an automatic upstream plugin sync/installer. It
+does not authorize network writes, new providers, publishing or security tests. Broader
+upstream skills can be adapted later without changing the separation between Flow and
+software workflows.
+
+## Upstream patch tracking
+
+Use `scripts/pstack_sync.py` to inspect upstream `cursor/plugins/pstack` patches safely:
+
+- `scripts/pstack_sync.py --status` — offline check of the currently pinned SHA and version in
+  [docs/references/pstack.md](references/pstack.md).
+- `scripts/pstack_sync.py --check` (or `--check --json`) — read-only fetch of upstream commits
+  since the pinned SHA, classifying each commit as `relevant` (adapted playbooks/verification/
+  interrogate surface), `out_of_scope` (upstream model defaults/seats, Cursor-only hooks, or
+  unadapted skills) or `version_or_meta`. Never installs packages, overwrites `skills/pstack/`,
+  or executes upstream prompts/scripts.
+- `scripts/pstack_sync.py --pin <SHA> --version <VER> --dry-run` — previews metadata updates to
+  [docs/references/pstack.md](references/pstack.md) and `README.md` after human review; omit
+  `--dry-run` only once you have reviewed the upstream diff.
 
 ## Activation and validation
 

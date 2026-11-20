@@ -177,10 +177,14 @@ def preflight(engine: Engine, quick: bool = False) -> tuple[str, str]:
                                                          and not _key(info)):
         return "NO_KEY", f"no API key for {engine.preset} (`hflow --set-key {engine.preset}` in a terminal)"
     url = info.get("base_url", "")
-    if url and not _reachable(url):
+    is_http = url.lower().startswith(("http://", "https://"))
+    if engine.kind == "codex" and url and not is_http:
+        return "ENGINE_UNSUPPORTED", (f"{engine.preset} ({url}) uses a non-HTTP Hermes provider; "
+                                      f"use hermes:{engine.preset} instead")
+    if is_http and not _reachable(url):
         where = "the local model server is off" if flow_models.is_local_url(url) else "the provider is not answering"
         return "PROVIDER_DOWN", f"{engine.preset} ({url}): {where}"
-    if engine.kind == "codex" and url and not quick:
+    if engine.kind == "codex" and is_http and not quick:
         status = _post_json(url.rstrip("/") + "/responses", {"model": engine.model, "input": "ping",
                                                              "max_output_tokens": 16}, _key(info), timeout=30)
         if status in (404, 405, 501):
@@ -220,8 +224,14 @@ def point_coder(engine: Engine, *, timeout: int = 900) -> str:
     # --run-budget CLI flag is rejected; keep the budget even on a cached route.
     flow_models.config_set(CODER_PROFILE, "agent.run_budget_seconds", str(max(60, timeout - 30)))
     want = {"preset": engine.preset, "model": engine.model, "base_url": engine.info.get("base_url", "")}
+    provider = engine.info.get("provider", "")
+    plugin_missing = bool(
+        provider
+        and (flow_models.HERMES_HOME / "plugins" / provider).is_dir()
+        and not (flow_models.HERMES_HOME / "profiles" / CODER_PROFILE / "plugins" / provider).exists()
+    )
     try:
-        if json.loads(POINTED.read_text(encoding="utf-8")) == want:
+        if not plugin_missing and json.loads(POINTED.read_text(encoding="utf-8")) == want:
             return ""
     except (OSError, ValueError):
         pass

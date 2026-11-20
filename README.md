@@ -7,7 +7,8 @@ Sith เลือกเส้นทางตามงาน: **วิจัย/�
 แยกจากตัวรัน Flow ไม่ติดตั้ง Cursor plugin หรือเปลี่ยนโมเดลของผู้ใช้
 
 เริ่มด้วย 4 playbooks: `bug-fix`, `feature`, `refactor` (ปรับโครงสร้างโดยคงพฤติกรรมเดิม), `performance`.
-อ้างอิงแนวทางล่าสุดจาก upstream PStack (`2f87c854fe`, เวอร์ชัน `0.15.34+`: กระชับ prompt แบบ context-diet และแยกผลรีวิวสไตล์ `/interrogate` เป็น `reproduced` vs `static`)
+อ้างอิงแนวทางล่าสุดจาก upstream PStack (`0b46ec399d`, เวอร์ชัน `0.15.46`: กระชับ prompt แบบ context-diet และแยกผลรีวิวสไตล์ `/interrogate` เป็น `reproduced` vs `static`)
+เช็ก patch ต้นทางแบบ read-only ได้ด้วย `scripts/pstack_sync.py --check` (ไม่ดึงหรือรันสคริปต์/prompt ต้นทางอัตโนมัติ)
 Sith โหลด skill `pstack` เฉพาะงานโค้ด ใช้การเลือก engine และสิทธิ์เดิม ไม่ถามซ้ำหรือเพิ่ม retry loop
 ตัว harness ยังเป็นผู้คุม snapshot, locked checks, regression, review และขีดจำกัดรอบ (ไม่นับรอบ `ERROR`/`PROVIDER_ERROR` เป็นโควตาพยายามแก้ และตั้งค่า `PYTHONPYCACHEPREFIX` ใน sandbox ให้รัน `py_compile` ได้)
 

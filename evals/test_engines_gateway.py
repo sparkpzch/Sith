@@ -43,6 +43,44 @@ class GatewayLaunch(unittest.TestCase):
                 engines.point_coder(engine, timeout=600)
                 config.assert_called_once_with(engines.CODER_PROFILE, "agent.run_budget_seconds", "570")
 
+    def test_preflight_allows_non_http_hermes_provider_and_rejects_codex(self):
+        info = {"provider": "antigravity-oauth", "model": "gemini-4-neon-high",
+                "base_url": "agy://local", "key_env": ""}
+        hermes_jedi = engines.Engine("hermes", "gemini-4-neon-high", engines.flow_models.JEDI, info)
+        codex_jedi = engines.Engine("codex", "gemini-4-neon-high", engines.flow_models.JEDI, info)
+        http_local = engines.Engine("hermes", "local-m", "LOCAL",
+                                    {"provider": "custom", "model": "local-m",
+                                     "base_url": "http://127.0.0.1:8080/v1", "key_env": ""})
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "profiles" / engines.CODER_PROFILE).mkdir(parents=True)
+            with mock.patch.object(engines.flow_models, "HERMES_HOME", Path(tmp)), \
+                 mock.patch.object(engines.shutil, "which", return_value="/usr/bin/fake"), \
+                 mock.patch.object(engines.flow_models, "jedi_credentials_ok", return_value=True), \
+                 mock.patch.object(engines, "_reachable", side_effect=AssertionError("must not HTTP-probe agy://")):
+                self.assertEqual(engines.preflight(hermes_jedi), ("", ""))
+                verdict, why = engines.preflight(codex_jedi)
+                self.assertEqual(verdict, "ENGINE_UNSUPPORTED")
+                self.assertIn("agy://local", why)
+            with mock.patch.object(engines.flow_models, "HERMES_HOME", Path(tmp)), \
+                 mock.patch.object(engines.shutil, "which", return_value="/usr/bin/fake"), \
+                 mock.patch.object(engines, "_reachable", return_value=False):
+                verdict, why = engines.preflight(http_local)
+                self.assertEqual(verdict, "PROVIDER_DOWN")
+                self.assertIn("http://127.0.0.1:8080/v1", why)
+
+    def test_sync_provider_plugin_mirrors_root_plugin_to_worker_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "plugins" / "antigravity-oauth").mkdir(parents=True)
+            (home / "profiles" / engines.CODER_PROFILE).mkdir(parents=True)
+            with mock.patch.object(engines.flow_models, "HERMES_HOME", home), \
+                 mock.patch.object(engines.flow_models, "hermes") as run_hermes:
+                engines.flow_models.sync_provider_plugin(engines.CODER_PROFILE, "antigravity-oauth")
+                dst = home / "profiles" / engines.CODER_PROFILE / "plugins" / "antigravity-oauth"
+                self.assertTrue(dst.is_symlink())
+                self.assertEqual(dst.resolve(), (home / "plugins" / "antigravity-oauth").resolve())
+                run_hermes.assert_called_once_with(engines.CODER_PROFILE, "plugins", "enable", "antigravity-oauth")
+
 
 if __name__ == "__main__":
     unittest.main()
