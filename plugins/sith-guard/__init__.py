@@ -55,6 +55,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import time
 from pathlib import Path
 
@@ -101,9 +102,75 @@ UNDO_ASK = re.compile(r"ย้อน|undo|revert|rollback|คืนค่า|เ
 ENGINES_ASK = re.compile(r"(engine|เอนจิน|โมเดล|model|provider).{0,25}(ไหน|อะไร).{0,20}(ใช้ได้|พร้อม|ล่ม|บ้าง)|"
                          r"ใช้(อะไร|ตัวไหน)ได้บ้าง|อะไรล่ม", re.I)
 INTERPRETER_PREFIX = re.compile(r"\bpython3?\s+((?:~|/Users/[^/\s]+)/Downloads/_Work/Sith/scripts/(?:hflow|claude_run|code_run|jobs|vault)\.py)")
-# --sessions / --show / --watch only look at sessions: not a dispatch, and their old verdicts are not this turn's
+# Legacy export for callers; hook decisions use is_dispatch_cmd below, never this cross-segment regex.
 DISPATCH_CMD = re.compile(r"hflow\.py\b.*--pipeline|(?:claude|code)_run\.py\b"
                           r"(?![^<\n]*\s--(?:sessions|projects|show|watch|engines|diff|undo|cancel)\b)")
+RUN_INSPECTION = {"--help", "-h", "--playbooks", "--sessions", "--projects", "--show", "--watch",
+                  "--engines", "--diff", "--undo", "--cancel"}
+
+
+def shell_segments(cmd: str):
+    """Yield (start, end, text) for shell segments, leaving quoted separators and fd redirects alone.
+
+    Only the heredoc head is executable; the rest is the brief / note text.
+    Offsets let pre_tool_call rewrite one dispatch without changing unrelated segments.
+    """
+    head = cmd.partition("<<")[0]
+    start, quote, escaped = 0, "", False
+    for i, char in enumerate(head):
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char in ";&|\n" and not (char == "&" and i and head[i - 1] in "<>"):
+            yield start, i, head[start:i]
+            start = i + 1
+    yield start, len(head), head[start:]
+
+
+def shell_words(part: str) -> list[str]:
+    try:
+        return shlex.split(part, comments=True)
+    except ValueError:
+        return []
+
+
+def run_command(part: str) -> list[str]:
+    """Executable argv, with optional environment assignments / env / Python prefix removed."""
+    words = shell_words(part)
+    while words and re.match(r"\w+=", words[0]):
+        words.pop(0)
+    if words and os.path.basename(words[0]) == "env":
+        words.pop(0)
+        while words and (re.match(r"\w+=", words[0]) or words[0] in ("-i", "--ignore-environment", "--")):
+            words.pop(0)
+    if words and os.path.basename(words[0]) in ("python", "python3"):
+        words.pop(0)
+        if words and words[0] == "--":
+            words.pop(0)
+    return words
+
+
+def is_code_run_dispatch(part: str) -> bool:
+    words = run_command(part)
+    return bool(words and os.path.basename(words[0]) in ("code_run.py", "claude_run.py")
+                and not any(word.split("=", 1)[0] in RUN_INSPECTION for word in words[1:]))
+
+
+def is_dispatch_cmd(cmd: str) -> bool:
+    for _, _, part in shell_segments(cmd):
+        words = run_command(part)
+        if is_code_run_dispatch(part) or (words and os.path.basename(words[0]) == "hflow.py"
+                                         and any(w.split("=", 1)[0] == "--pipeline" for w in words[1:])):
+            return True
+    return False
+
+
 # A claim says it happened ("ได้ส่ง…", "กำลังส่ง…", "…ส่งให้ทีมแล้ว"); "ส่งทีมโค้ดทำได้" in a list of what
 # Sith can do is not one.
 _HANDOFF = r"(ส่ง|มอบ)(งาน)?(นี้)?\s*(ให้|ไป(ยัง|ให้)?|ต่อ)?\s*(กับ)?\s*(ทีม|claude|hermes\s*flow|flow|codex|engine|coder)"
@@ -280,17 +347,34 @@ SHELL_PATH = re.compile(r"""'([^']*)'|"([^"]*)"|((?:~|/)\S*)""")
 
 def vault_read_only(cmd: str) -> str:
     """'' when `cmd` only reads the vault; else why it is not allowed through the shell."""
-    if re.search(r"[<>`]|\$\(|\bfind\b.*-(delete|exec|ok)\b|\bsed\b|\btee\b", cmd):
+    # Indirection can carry a vault path into a later segment with no literal vault target.
+    if touches_vault(cmd) and re.search(r"[`()]|\$|\b(?:xargs|eval)\b|\b(?:ba|z|da)?sh\s+-c\b", cmd):
         return "it writes or runs something"
-    for part in re.split(r"\s*(?:&&|\|\||;|\|)\s*", cmd.strip()):
-        word = part.split(maxsplit=1)[0] if part.strip() else ""
+    vault_cwd = None
+    head, heredoc, _ = cmd.partition("<<")
+    for _, end, part in shell_segments(cmd):
+        if not (touches_vault(part) or vault_cwd):
+            continue
+        if heredoc and end == len(head):
+            return "it writes or runs something"
+        if re.search(r"[<>`]|\$\(|\bfind\b.*-(delete|exec|ok)\b|\bsed\b|\btee\b|\b\w+=", part):
+            return "it writes or runs something"
+        words = shell_words(part)
+        if not words:
+            return "it is not a read-only command"
+        word = words[0]
         if word and not READ_ONLY_SHELL.match(os.path.basename(word)):
             return f"`{word}` is not a read-only command"
-    for m in SHELL_PATH.finditer(cmd):
-        path = next(g for g in m.groups() if g is not None)
-        why = vault_private_read(path) if touches_vault(path) else ""
-        if why:
-            return why
+        # Also inspect paths embedded in options such as grep --file=/vault/Private/secret.
+        paths = words[1:] + [next(g for g in m.groups() if g is not None) for m in SHELL_PATH.finditer(part)]
+        for path in paths:
+            target = str(vault_cwd / path) if vault_cwd and not path.startswith(("/", "~", "-")) else path
+            why = vault_private_read(target) if touches_vault(target) else ""
+            if why:
+                return why
+        if os.path.basename(word) == "cd" and len(words) > 1:
+            path = Path(os.path.expanduser(words[-1]))
+            vault_cwd = (vault_cwd / path if vault_cwd else path).resolve()
     return ""
 
 
@@ -1079,7 +1163,7 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
             return {"action": "block", "message": (
                 "[sith-guard] That command writes into an 'obsidian' / 'vault' folder of the current project, "
                 "not the user's Obsidian vault. " + IMPORT_HINT.format(v=VAULT))}
-        if touches_vault(head) and vault_read_only(head):
+        if touches_vault(head) and vault_read_only(direct):
             return {"action": "block", "message": (
                 f"[sith-guard] Only read-only shell commands (ls, cat, grep, find …) may touch the Obsidian vault "
                 f"or runs/vault. To change notes use `{VAULT} propose …`; for reading, `{VAULT}` search / read / "
@@ -1088,17 +1172,18 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
             return {"action": "block", "message": (
                 "[sith-guard] --undo puts the user's files back and drops the run's work: only when the user "
                 "asks to undo / ย้อนกลับ. Report the result instead.")}
-        if DISPATCH_CMD.search(direct):
+        if is_dispatch_cmd(direct):
             direct = brief_without_ampersand(direct)
         pref = st.get("model_pref")
-        if pref and RUN_PY.search(direct) and not re.search(r"--(cancel|sessions|projects|show|watch|engines|undo|diff)\b",
-                                                            direct):
-            head, sep, body = direct.partition("<<")      # never touch the brief text
-            m = MODEL_FLAG.search(head)
-            if m and CLAUDE_SPEC.match(m.group(2).strip("'\"")):    # a Claude run: the user's Claude model wins
-                direct = MODEL_FLAG.sub(lambda m: m.group(1) + pref, head) + sep + body
+        if pref:
+            for start, end, part in reversed(list(shell_segments(direct))):
+                if not is_code_run_dispatch(part):
+                    continue
+                m = MODEL_FLAG.search(part)
+                if m and CLAUDE_SPEC.match(m.group(2).strip("'\"")):    # the user's Claude model wins
+                    direct = direct[:start] + MODEL_FLAG.sub(lambda m: m.group(1) + pref, part) + direct[end:]
         new_args = {**args, "command": direct}
-        if DISPATCH_CMD.search(direct) and args.get("background") and not args.get("notify_on_complete"):
+        if is_dispatch_cmd(direct) and args.get("background") and not args.get("notify_on_complete"):
             new_args["notify_on_complete"] = True   # else Sith never hears the verdict, so no follow-up
         if new_args != args:
             return {"action": "modify", "args": new_args}
@@ -1115,6 +1200,14 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
 
 def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str = "", **kw):
     st = _st(_sid(kw))
+    # Hermes emits a post hook for pre-hook vetoes, with the status separate from the result.
+    out = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+    data = _wifi_data(result)
+    if tool_name == "terminal" and (kw.get("status") == "blocked"
+            or re.search(r"\[sith-guard\]\s*blocked?\b", out, re.I)
+            or "[sith-guard]" in str(data.get("error", ""))
+            or "[sith-guard]" in str(kw.get("error_message", ""))):
+        return
     if tool_name.startswith("wifi_") or tool_name == "clarify":
         data = _wifi_data(result)
         # Hermes emits terminal post hooks even for a pre-hook veto. A refused call
@@ -1251,7 +1344,7 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
                           "ok": ok, **({"error": str(data.get("error"))[:300]} if data.get("error") else {})})
         return
     if tool_name == "terminal" and "vault.py" in cmd:
-        st, out = _st(_sid(kw)), str(result)
+        st = _st(_sid(kw))
         st["vault_ctx"] = True
         made = PROPOSED.findall(out)
         if made:
@@ -1269,21 +1362,26 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
                     st.setdefault("vault_ok", []).append(pid)
             st["vault_out"].append(_tool_output(out))
         st["vault_applied"] += [pid for _, pid in APPLIED.findall(out)]
-        return
-    if tool_name == "terminal" and RUN_PY.search(cmd) and "--cancel" in cmd:
-        _st(_sid(kw))["cancelled"] = True
-        return
-    if tool_name == "terminal" and DISPATCH_CMD.search(cmd):
+        if not is_dispatch_cmd(cmd):
+            return
+    if tool_name == "terminal":
+        for _, _, part in shell_segments(cmd):
+            words = run_command(part)
+            if words and os.path.basename(words[0]) in ("code_run.py", "claude_run.py") and "--cancel" in words[1:]:
+                st["cancelled"] = True
+    if tool_name == "terminal" and is_dispatch_cmd(cmd):
         st = _st(_sid(kw))
         st["dispatched"] = True
-        if RUN_PY.search(cmd):
-            m = VERDICT.search(str(result))
-            backgrounded = re.search(r"Background process started|yielded_to_background", str(result))
+        if any(is_code_run_dispatch(part) for _, _, part in shell_segments(cmd)):
+            m = VERDICT.search(out)
+            backgrounded = ((args or {}).get("background") is True or
+                            re.search(r"Background process started|yielded_to_background|promoted_from_foreground", out)
+                            or any(kw.get(key) for key in ("yielded_to_background", "promoted_from_foreground")))
             st["verdict"] = m.group(1) if m else "" if backgrounded else "NO_VERDICT"   # "" = still running
-            st["untested"] = bool(UNTESTED.search(str(result)))
-            eng = ENGINE.search(str(result))
-            m = MODEL_ID.search(str(result)) or (eng if eng and not eng.group(1).startswith("claude:") else None) \
-                or MODEL_ALIAS.search(str(result))
+            st["untested"] = bool(UNTESTED.search(out))
+            eng = ENGINE.search(out)
+            m = MODEL_ID.search(out) or (eng if eng and not eng.group(1).startswith("claude:") else None) \
+                or MODEL_ALIAS.search(out)
             if m and st["verdict"] not in ("NOT_LOGGED_IN", "DRY_RUN", "NO_VERDICT", "PROVIDER_DOWN"):
                 _set_label(st.get("model", ""), m.group(1))
 

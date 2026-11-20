@@ -934,6 +934,80 @@ class SithGuard(unittest.TestCase):
         self.assertFalse(st.get("dispatched"))
         self.assertFalse(st.get("verdict"))       # an old run's FAIL must not rewrite this turn's answer
 
+    def test_dispatch_detection_respects_executable_and_segment(self):
+        for flag in ("--help", "-h", "--playbooks", "--sessions", "--projects", "--show", "--watch",
+                     "--engines", "--diff", "--undo", "--cancel"):
+            for cmd in (f'{self.g.CODE_RUN} {flag}', f'echo hi; {self.g.CODE_RUN} {flag} 2>&1',
+                        f'env FOO=1 python3 {self.g.CODE_RUN} {flag} && echo done'):
+                with self.subTest(cmd=cmd):
+                    self.turn("fix bug")
+                    self.g.on_post_tool_call(tool_name="terminal", session_id="s", args={"command": cmd},
+                                             result='{"verdict": "FAIL"}')
+                    self.assertFalse(self.g._st("s")["dispatched"])
+                    self.assertIsNone(self.g.on_transform_llm_output(response_text="เรียบร้อยแล้วครับ", session_id="s"))
+        for cmd in ('echo code_run.py', 'grep code_run.py README.md', 'cat code_run.py',
+                    'git diff -- code_run.py', 'echo "hi; code_run.py --model local"',
+                    'echo hflow.py --pipeline', "cat <<'EOF'\ncode_run.py --model local\nEOF"):
+            with self.subTest(cmd=cmd):
+                self.turn("fix bug")
+                self.g.on_post_tool_call(tool_name="terminal", session_id="s", args={"command": cmd}, result="ok")
+                self.assertFalse(self.g._st("s")["dispatched"])
+        for sep in ('; ', ' && ', ' || ', ' | ', '\n', ' & '):
+            cmd = f'{self.g.CODE_RUN} --workdir /tmp/x --model local{sep}echo --sessions'
+            with self.subTest(cmd=cmd):
+                self.turn("fix bug")
+                self.g.on_post_tool_call(tool_name="terminal", session_id="s", args={"command": cmd}, result="not json")
+                self.assertTrue(self.g._st("s")["dispatched"])
+                self.assertIn("NO_VERDICT", self.g.on_transform_llm_output(response_text="เสร็จแล้วครับ", session_id="s"))
+        for cmd in ('env FOO=1 python3 code_run.py --model local',
+                    'code_run.py --model local; code_run.py --sessions',
+                    'echo "escaped \\"; not a command"; code_run.py --model local',
+                    'echo vault.py; code_run.py --model local'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.g.is_dispatch_cmd(cmd))
+        for cmd, expected in (('env FOO=1 python3 hflow.py --pipeline x', True),
+                              ('hflow.py; echo --pipeline', False),
+                              ('grep "hflow.py --pipeline" README.md', False)):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.g.is_dispatch_cmd(cmd), expected)
+
+    def test_blocked_terminal_is_not_dispatched(self):
+        for result, kw in (("ok", {"status": "blocked"}), ("[sith-guard] blocked", {}),
+                           ({"error": "[sith-guard] Only read-only shell commands"}, {})):
+            with self.subTest(result=result, kw=kw):
+                self.turn("fix bug")
+                self.g.on_post_tool_call(tool_name="terminal", session_id="s",
+                    args={"command": f'{self.g.CODE_RUN} --model local'}, result=result, **kw)
+                self.assertFalse(self.g._st("s")["dispatched"])
+                self.assertIsNone(self.g.on_transform_llm_output(response_text="เรียบร้อย", session_id="s"))
+
+    def test_background_result_shapes_keep_running_verdict(self):
+        for result, args, kw in (("Background process started", {}, {}),
+                ({"yielded_to_background": True}, {}, {}),
+                ({"promoted_from_foreground": "timeout reached"}, {}, {}),
+                ('{"promoted_from_foreground": "timeout reached"}', {}, {}),
+                ("ok", {}, {"promoted_from_foreground": True}),
+                ("ok", {"background": True}, {}),
+                ({"verdict": "FAIL"}, {}, {}), ({"verdict": "FAIL"}, {"background": True}, {}),
+                ({"output": "[sith-guard] inspection completed", "verdict": "FAIL"}, {}, {})):
+            with self.subTest(result=result, args=args, kw=kw):
+                self.turn("fix bug")
+                self.g.on_post_tool_call(tool_name="terminal", session_id="s",
+                    args={"command": f'{self.g.CODE_RUN} --model local', **args}, result=result, **kw)
+                self.assertTrue(self.g._st("s")["dispatched"])
+                self.assertEqual(self.g._st("s")["verdict"], "FAIL" if isinstance(result, dict) and "verdict" in result else "")
+
+    def test_pstack_dispatch_preserves_pre_hook_changes(self):
+        self.turn("ใช้ opus แก้บั๊ก")
+        cmd = (f'{self.g.CODE_RUN} --model sonnet --playbook bug-fix --runtime-check "echo a; echo b"; '
+               "echo --sessions <<'BRIEF'\nFix A & B\nBRIEF")
+        out = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={"command": cmd, "background": True})
+        self.assertTrue(out["args"]["notify_on_complete"])
+        self.assertIn("--model opus", out["args"]["command"])
+        self.assertIn("Fix A and B", out["args"]["command"])
+        self.g.on_post_tool_call(tool_name="terminal", session_id="s", args=out["args"], result='{"verdict":"FAIL"}')
+        self.assertIn("verdict = FAIL", self.g.on_transform_llm_output(response_text="เสร็จแล้ว", session_id="s"))
+
     def test_asking_for_sessions_runs_the_list(self):
         ctx = self.turn("เปิดดู session ที่มีหน่อย")["context"]
         self.assertIn("code_run.py --sessions --open", ctx)
@@ -1087,6 +1161,29 @@ class SithGuard(unittest.TestCase):
         for cmd in (f'rm "{vault}/Ideas.md"', f'echo x > "{vault}/Ideas.md"', f'cat "{vault}/Private/diary.md"',
                     f'find "{vault}" -name "*.md" -delete', f'ls "{vault}/.obsidian"'):
             self.assertEqual(look(cmd)["action"], "block", cmd)
+
+    def test_compound_vault_checks_each_target_and_blocks_indirection(self):
+        vault = self.vault_setup()
+        for cmd in (f'hermes usage --help; ls -la "{vault}"',
+                    f'echo "unrelated; rm elsewhere"; ls "{vault}"',
+                    'hermes usage --help; ls -la ~/Downloads/_Work/Sith/runs/vault'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.g.vault_read_only(cmd), "")
+                self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal", args={"command": cmd}))
+        for cmd in (f'hermes usage --help; rm -rf "{vault}"', f'V="{vault}"; rm $V',
+                    f'cat "{vault}/Ideas.md" > /tmp/out', f'cat "{vault}" | xargs rm',
+                    f'eval ls "{vault}"', f'sh -c \'ls "{vault}"\'', f'ls $(echo "{vault}")',
+                    f'ls `echo "{vault}"`', f'(ls "{vault}")', f'sed -n p "{vault}/Ideas.md"',
+                    f'tee "{vault}/Ideas.md"', f'find "{vault}" -exec echo {{}} \\;',
+                    f'find "{vault}" -ok rm {{}} \\;', f'find "{vault}" -delete',
+                    f'hermes usage --help; cat "{vault}/Private/diary.md"',
+                    f'hermes usage --help; ls "{vault}/.obsidian"', f'cd "{vault}"; rm Ideas.md',
+                    f'cd "{vault}"; cat Private/diary.md', f'cd "{vault}"; ls .obsidian',
+                    f'grep --file={vault}/Private/diary.md README.md',
+                    f'cat "{vault}/Ideas.md" <<\'EOF\'\nhello\nEOF'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.g.vault_read_only(cmd))
+                self.assertEqual(self.g.on_pre_tool_call(tool_name="terminal", args={"command": cmd})["action"], "block")
 
     # ---- computer use
     def cu(self, **args):
