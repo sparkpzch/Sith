@@ -107,19 +107,25 @@ DISPATCH_CMD = re.compile(r"hflow\.py\b.*--pipeline|(?:claude|code)_run\.py\b"
                           r"(?![^<\n]*\s--(?:sessions|projects|show|watch|engines|diff|undo|cancel)\b)")
 RUN_INSPECTION = {"--help", "-h", "--playbooks", "--sessions", "--projects", "--show", "--watch",
                   "--engines", "--diff", "--undo", "--cancel"}
+HEREDOC_DELIMITER = re.compile(r"""<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|\\?([^\s;&|<>()]+))""")
 
 
 def shell_segments(cmd: str):
     """Yield (start, end, text) for shell segments, leaving quoted separators and fd redirects alone.
 
-    Only the heredoc head is executable; the rest is the brief / note text.
+    Skip heredoc bodies, which carry the brief / note text.
     Offsets let pre_tool_call rewrite one dispatch without changing unrelated segments.
     """
-    head = cmd.partition("<<")[0]
     start, quote, escaped = 0, "", False
-    for i, char in enumerate(head):
+    heredocs = []
+    comment = False
+    for i, char in enumerate(cmd):
+        if i < start:
+            continue
         if escaped:
             escaped = False
+        elif comment and char != "\n":
+            continue
         elif char == "\\" and quote != "'":
             escaped = True
         elif quote:
@@ -127,10 +133,31 @@ def shell_segments(cmd: str):
                 quote = ""
         elif char in "'\"":
             quote = char
-        elif char in ";&|\n" and not (char == "&" and i and head[i - 1] in "<>"):
-            yield start, i, head[start:i]
+        elif char == "#" and (i == start or cmd[i - 1].isspace()):
+            comment = True
+        elif char == "<" and cmd.startswith("<<", i) and cmd[i - 1:i] != "<" and not cmd.startswith("<<<", i):
+            delimiter = HEREDOC_DELIMITER.match(cmd, i)
+            if delimiter:
+                strip_tabs, *words = delimiter.groups()
+                heredocs.append((next(w for w in words if w is not None), bool(strip_tabs)))
+        elif char in ";&|\n":
+            if ((char in "&|" and cmd[i - 1:i] in ("<", ">"))
+                    or (char == "&" and cmd[i + 1:i + 2] == ">")):
+                continue
+            yield start, i, cmd[start:i]
+            comment = False
             start = i + 1
-    yield start, len(head), head[start:]
+            if cmd[i:start + 1] in ("&&", "||", "|&"):
+                start += 1
+            if char == "\n" and heredocs:
+                for delimiter, strip_tabs in heredocs:
+                    terminator = re.compile(r"^" + (r"\t*" if strip_tabs else "") + re.escape(delimiter) + r"$", re.M)
+                    match = terminator.search(cmd, start)
+                    if not match:
+                        return
+                    start = min(match.end() + 1, len(cmd))
+                heredocs.clear()
+    yield start, len(cmd), cmd[start:]
 
 
 def shell_words(part: str) -> list[str]:
@@ -156,19 +183,27 @@ def run_command(part: str) -> list[str]:
     return words
 
 
+def dispatch_script(words: list[str]) -> str:
+    if not words:
+        return ""
+    script, *args = words
+    script = os.path.basename(script)
+    if "--" in args:
+        args = args[:args.index("--")]
+    flags = {word.split("=", 1)[0] for word in args if word.startswith("-")}
+    if flags & RUN_INSPECTION:
+        return ""
+    if script in ("code_run.py", "claude_run.py") or (script == "hflow.py" and "--pipeline" in flags):
+        return script
+    return ""
+
+
 def is_code_run_dispatch(part: str) -> bool:
-    words = run_command(part)
-    return bool(words and os.path.basename(words[0]) in ("code_run.py", "claude_run.py")
-                and not any(word.split("=", 1)[0] in RUN_INSPECTION for word in words[1:]))
+    return dispatch_script(run_command(part)) in ("code_run.py", "claude_run.py")
 
 
 def is_dispatch_cmd(cmd: str) -> bool:
-    for _, _, part in shell_segments(cmd):
-        words = run_command(part)
-        if is_code_run_dispatch(part) or (words and os.path.basename(words[0]) == "hflow.py"
-                                         and any(w.split("=", 1)[0] == "--pipeline" for w in words[1:])):
-            return True
-    return False
+    return any(dispatch_script(run_command(part)) for _, _, part in shell_segments(cmd))
 
 
 # A claim says it happened ("ได้ส่ง…", "กำลังส่ง…", "…ส่งให้ทีมแล้ว"); "ส่งทีมโค้ดทำได้" in a list of what
@@ -272,8 +307,19 @@ REJECT = re.compile(r"ไม่อนุมัติ|ไม่เอา|ไม�
 PROPOSED = re.compile(r"vault proposal (v-[0-9a-f]{6})")
 APPLIED = re.compile(r"(APPLIED|UNDONE) (v-[0-9a-f]{6})")
 VAULT_APPLY = re.compile(r"vault\.py\s+(apply|undo)\s+(v-[0-9a-f]{6})")
-SAVED_CLAIM = re.compile(r"(บันทึก|เพิ่ม|เขียน|แก้(ไข)?|อัปเดต|อัพเดท|สร้าง|ลบ|ย้าย).{0,200}(แล้ว|เรียบร้อย|สำเร็จ)|"
-                         r"\b(saved|added|written|updated|created|deleted|removed|trashed|moved|imported)\b", re.I)
+_SAVE_TH = r"(?:บันทึก|จด|เพิ่ม|เขียน|แก้(?:ไข)?|อัปเดต|อัพเดท|สร้าง|ลบ|ย้าย)"
+_SAVE_DONE = r"(?:แล้ว|เรียบร้อย|สำเร็จ)"
+_SAVE_EN = r"\b(?:saved|added|written|updated|created|deleted|removed|trashed|moved|imported)\b"
+_VAULT_NAME = r"(?:\bobsidian\b|ออบซิเดียน|\bvault\b)"
+_SAVE_TARGET = rf"(?:{_VAULT_NAME}|โน้ต|โน๊ต)"
+SAVED_CLAIM = re.compile(rf"{_SAVE_TH}.{{0,200}}{_SAVE_DONE}|{_SAVE_EN}", re.I)
+SAVED_VAULT_CLAIM = re.compile(
+    rf"{_SAVE_TH}\s*(?:{_VAULT_NAME}|"
+    rf"(?:(?!{_SAVE_DONE})[^\n]){{0,150}}?(?:ลง(?:ใน)?|เข้า(?:ใน)?|ไว้ใน|ใน|ไป(?:ยัง|ที่))\s*{_SAVE_TARGET})"
+    rf"[^\n]{{0,100}}{_SAVE_DONE}|"
+    rf"(?<!n't )(?<!n’t )(?<!not )(?<!not yet )(?<!not been )(?<!never ){_SAVE_EN}"
+    rf"(?!\s+(?:nothing|no)\b)\s+(?:[^.!?\n]{{0,120}}?\b(?:to|in|into|under)\s+)?"
+    rf"(?:the |my |your |an? )?{_VAULT_NAME}", re.I)
 VAULT_WRITE = re.compile(r"ทำเลย|ลุย|proceed|go ahead|do it|จด|บันทึก|เพิ่ม|เขียน|แก้|สร้าง|อัปเดต|อัพเดท|ลบ|ย้าย|นำเข้า|คัดลอก|ก๊อป|"
                          r"save|add|write|edit|update|create|append|delete|remove|move|import|copy", re.I)
 # a path segment that stands in for the vault: "obsidian/…", "Obsidian Notes/…", "my-vault/…"
@@ -305,12 +351,14 @@ def vault_places() -> list[str]:
     return [p for p in (str(root) if root else "", str(v.state_dir().resolve())) if p]
 
 
-def touches_vault(text: str) -> bool:
+def touches_vault(text: str, places: list[str] | None = None) -> bool:
     """`text` names the vault or vault.py's state — as a whole path segment, so a sibling such as
     "fixtures/vault_import" is not the vault."""
     text = os.path.expanduser(str(text)).replace("~/", str(Path.home()) + "/")
+    if places is None:
+        places = vault_places()
     return (any(re.search(re.escape(q) + r"(?![\w.-])", text)
-                for p in vault_places() for q in (p, p.replace(" ", "\\ ")))
+                for p in places for q in (p, p.replace(" ", "\\ ")))
             or bool(re.search(r"Obsidian Vault(?![\w.-])", text)) or bool(re.search(r"runs/vault\b", text)))
 
 
@@ -341,40 +389,73 @@ def vault_private_read(path: str) -> str:
 
 # ls / cat / grep … on the vault only look: allowed (private and dot-folders still not)
 READ_ONLY_SHELL = re.compile(r"^(cd|ls|cat|head|tail|wc|stat|file|du|tree|grep|rg|egrep|find|pwd|echo|"
-                             r"printf|sort|uniq|less|mdls|realpath|vault\.py)$")
+                             r"printf|sort|uniq|mdls|realpath|vault\.py)$")
 SHELL_PATH = re.compile(r"""'([^']*)'|"([^"]*)"|((?:~|/)\S*)""")
+SHELL_WRITE_OPTS = {
+    "find": {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"},
+    "rg": {"--pre", "--hostname-bin"},
+    "sort": {"--output", "--compress-program"},
+}
+VAULT_SHELL_VARIABLE = re.compile(r"\$\{?(?:OBSIDIAN_VAULT_PATH|VAULT_STATE)\b")
 
 
-def vault_read_only(cmd: str) -> str:
+def vault_read_only(cmd: str, workdir: str = "") -> str:
     """'' when `cmd` only reads the vault; else why it is not allowed through the shell."""
+    segments = list(shell_segments(cmd))
+    places = vault_places()
+    vault_cwd = Path(os.path.expanduser(workdir)).resolve() if workdir else None
+    if not (vault_cwd and touches_vault(str(vault_cwd), places)):
+        vault_cwd = None
+    head = "; ".join(part for _, _, part in segments)
+    if VAULT_SHELL_VARIABLE.search(head):
+        return "it uses vault path indirection"
+    if vault_cwd and (why := vault_private_read(str(vault_cwd))):
+        return why
+    commands = [(end, part, shell_words(part)) for _, end, part in segments]
+    if not (vault_cwd or touches_vault(head, places)
+            or any(touches_vault(" ".join(words), places) for _, _, words in commands)):
+        return ""
     # Indirection can carry a vault path into a later segment with no literal vault target.
-    if touches_vault(cmd) and re.search(r"[`()]|\$|\b(?:xargs|eval)\b|\b(?:ba|z|da)?sh\s+-c\b", cmd):
+    if re.search(r"[`()]|\$", head):
         return "it writes or runs something"
-    vault_cwd = None
-    head, heredoc, _ = cmd.partition("<<")
-    for _, end, part in shell_segments(cmd):
-        if not (touches_vault(part) or vault_cwd):
+    pipeline = []
+    for end, part, words in commands:
+        if not part.strip() and pipeline and cmd[end:end + 1] == "\n":
+            continue  # a pipe can continue on the next line
+        pipeline.append((part, words))
+        if cmd[end:end + 1] == "|" and not cmd.startswith("||", end):
             continue
-        if heredoc and end == len(head):
-            return "it writes or runs something"
-        if re.search(r"[<>`]|\$\(|\bfind\b.*-(delete|exec|ok)\b|\bsed\b|\btee\b|\b\w+=", part):
-            return "it writes or runs something"
-        words = shell_words(part)
-        if not words:
-            return "it is not a read-only command"
-        word = words[0]
-        if word and not READ_ONLY_SHELL.match(os.path.basename(word)):
-            return f"`{word}` is not a read-only command"
-        # Also inspect paths embedded in options such as grep --file=/vault/Private/secret.
-        paths = words[1:] + [next(g for g in m.groups() if g is not None) for m in SHELL_PATH.finditer(part)]
-        for path in paths:
-            target = str(vault_cwd / path) if vault_cwd and not path.startswith(("/", "~", "-")) else path
-            why = vault_private_read(target) if touches_vault(target) else ""
-            if why:
-                return why
-        if os.path.basename(word) == "cd" and len(words) > 1:
-            path = Path(os.path.expanduser(words[-1]))
-            vault_cwd = (vault_cwd / path if vault_cwd else path).resolve()
+        parts, pipeline = pipeline, []
+        if not (vault_cwd or any(touches_vault(p, places) or touches_vault(" ".join(argv), places)
+                                 for p, argv in parts)):
+            continue
+        for part, words in parts:
+            if re.search(r"[<>]|^\s*\w+=", part):
+                return "it writes or runs something"
+            if not words:
+                if part.strip():
+                    return "it is not a read-only command"
+                continue
+            word, *args = words
+            exe = os.path.basename(word)
+            if not READ_ONLY_SHELL.fullmatch(exe):
+                return f"`{word}` is not a read-only command"
+            flags = {arg.split("=", 1)[0] for arg in args}
+            if (flags & SHELL_WRITE_OPTS.get(exe, set())
+                    or (exe in ("sort", "tree") and any(re.match(r"-[^-]*o", f) for f in flags))
+                    or (exe == "uniq" and len([arg for arg in args if not arg.startswith("-")]) > 1)):
+                return "it writes or runs something"
+            # Include paths embedded in options such as grep -f/vault/Private/secret.
+            paths = [arg.split("=", 1)[-1] if arg.startswith("-") else arg for arg in args]
+            paths += [next(g for g in m.groups() if g is not None) for m in SHELL_PATH.finditer(part)]
+            for path in paths:
+                target = str(vault_cwd / path) if vault_cwd and not path.startswith(("/", "~", "-")) else path
+                why = vault_private_read(target) if touches_vault(target, places) else ""
+                if why:
+                    return why
+            if exe == "cd" and args and len(parts) == 1:
+                path = Path(os.path.expanduser(args[-1]))
+                vault_cwd = (vault_cwd / path if vault_cwd else path).resolve()
     return ""
 
 
@@ -939,7 +1020,7 @@ def on_pre_llm_call(**kw):
         st["model_pref"] = ""          # a new task on another engine: the old Claude pick no longer applies
     st.update(clarify=0, dispatched=False, pending="", grill_started=False, cancelled=False, work=bool(WORK.search(msg) and not QUESTION_ASK.search(msg)) or bool(pending), verdict="",
               untested=False, vault_ok=[], vault_proposed=[], vault_out=[], vault_applied=[],
-              vault_ctx=bool(VAULT_ASK.search(msg)), vault_write=bool(VAULT_WRITE.search(msg)),
+              vault_ctx=bool(VAULT_ASK.search(msg)), vault_write=bool(VAULT_WRITE.search(msg)), vault_history_only=False,
               undo_ok=bool(UNDO_ASK.search(msg)))
     if wifi_brief:
         return {"context": "[sith-guard] Load aunda-wifi. BEFORE any scan/capture/audit tool, explain the following overview to the human in Markdown, then continue the requested workflow without an extra acknowledgement question. This overview grants no scope or active-test approval. Use known answers; ask only missing facts.\n\n" + wifi_form.AUDIT_OVERVIEW}
@@ -969,7 +1050,9 @@ def on_pre_llm_call(**kw):
     turn = vault_turn(msg, kw.get("conversation_history") or [])
     if turn:
         ids = " ".join(turn["ids"])
-        st.update(choice="", vault_ctx=True, grilling=False)
+        # A proposal in history may still be pending when the user switches topics.
+        history_only = turn["kind"] == "feedback" and not (st["vault_ctx"] or VAULT_ID.search(msg))
+        st.update(choice="", vault_ctx=True, vault_history_only=history_only, grilling=False)
         if turn["kind"] == "approve":
             st["vault_ok"] = list(turn["ids"])
             return {"context": (
@@ -1149,7 +1232,7 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
         # `python3 hflow.py <<'BRIEF'` trips Hermes' interpreter-heredoc approval; the scripts are
         # executable, so call them directly (the heredoc is the task brief, not code).
         direct = INTERPRETER_PREFIX.sub(r"\1", cmd)
-        head = direct.partition("<<")[0]           # the heredoc is note text / a brief, not a target
+        head = "; ".join(part for _, _, part in shell_segments(direct))
         if re.search(r"vault\.py\s+approve\b", head):
             return {"action": "block", "message": (
                 "[sith-guard] `vault.py approve` is for the user in their own Terminal. Show the diff and "
@@ -1163,7 +1246,7 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
             return {"action": "block", "message": (
                 "[sith-guard] That command writes into an 'obsidian' / 'vault' folder of the current project, "
                 "not the user's Obsidian vault. " + IMPORT_HINT.format(v=VAULT))}
-        if touches_vault(head) and vault_read_only(direct):
+        if vault_read_only(direct, str(args.get("workdir") or "")):
             return {"action": "block", "message": (
                 f"[sith-guard] Only read-only shell commands (ls, cat, grep, find …) may touch the Obsidian vault "
                 f"or runs/vault. To change notes use `{VAULT} propose …`; for reading, `{VAULT}` search / read / "
@@ -1200,14 +1283,22 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
 
 def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str = "", **kw):
     st = _st(_sid(kw))
-    # Hermes emits a post hook for pre-hook vetoes, with the status separate from the result.
     out = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
-    data = _wifi_data(result)
-    if tool_name == "terminal" and (kw.get("status") == "blocked"
-            or re.search(r"\[sith-guard\]\s*blocked?\b", out, re.I)
-            or "[sith-guard]" in str(data.get("error", ""))
-            or "[sith-guard]" in str(kw.get("error_message", ""))):
-        return
+    if tool_name == "terminal":
+        # Hermes puts lifecycle metadata outside stdout, and reports pre-hook vetoes here too.
+        try:
+            terminal = json.loads(out)
+        except ValueError:
+            terminal = {}
+        if not isinstance(terminal, dict):
+            terminal = {}
+        terminal_output = str(terminal.get("output", out)).lstrip()
+        if ("blocked" in (kw.get("status"), terminal.get("status"))
+                or out.lstrip().startswith("[sith-guard]")
+                or re.match(r"\[sith-guard\]\s*block(?:ed)?\b", terminal_output, re.I)
+                or "[sith-guard]" in str(terminal.get("error", ""))
+                or "[sith-guard]" in str(kw.get("error_message", ""))):
+            return
     if tool_name.startswith("wifi_") or tool_name == "clarify":
         data = _wifi_data(result)
         # Hermes emits terminal post hooks even for a pre-hook veto. A refused call
@@ -1343,12 +1434,16 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
         cu_log(_sid(kw), {"action": action, "app": (st.get("cu_screen") or {}).get("app", ""), "args": args,
                           "ok": ok, **({"error": str(data.get("error"))[:300]} if data.get("error") else {})})
         return
-    if tool_name == "terminal" and "vault.py" in cmd:
-        st = _st(_sid(kw))
-        st["vault_ctx"] = True
+    if tool_name != "terminal":
+        return
+    commands = [words for _, _, part in shell_segments(cmd) if (words := run_command(part))]
+    vault_calls = [words[1:] for words in commands if os.path.basename(words[0]) == "vault.py"]
+    if vault_calls:
         made = PROPOSED.findall(out)
+        if made or any(argv and argv[0] in ("propose", "apply", "undo") for argv in vault_calls):
+            st.update(vault_ctx=True, vault_history_only=False)
         if made:
-            st["vault_proposed"] += made
+            st.setdefault("vault_proposed", []).extend(made)
             v = vault()
             for pid in made if v and st.get("vault_write") else []:
                 try:
@@ -1360,23 +1455,22 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
                     token.parent.mkdir(parents=True, exist_ok=True)
                     token.touch()
                     st.setdefault("vault_ok", []).append(pid)
-            st["vault_out"].append(_tool_output(out))
-        st["vault_applied"] += [pid for _, pid in APPLIED.findall(out)]
-        if not is_dispatch_cmd(cmd):
-            return
-    if tool_name == "terminal":
-        for _, _, part in shell_segments(cmd):
-            words = run_command(part)
-            if words and os.path.basename(words[0]) in ("code_run.py", "claude_run.py") and "--cancel" in words[1:]:
-                st["cancelled"] = True
-    if tool_name == "terminal" and is_dispatch_cmd(cmd):
-        st = _st(_sid(kw))
+            st.setdefault("vault_out", []).append(_tool_output(out))
+        st.setdefault("vault_applied", []).extend(pid for _, pid in APPLIED.findall(out))
+    if any(os.path.basename(words[0]) in ("code_run.py", "claude_run.py") and "--cancel" in words[1:]
+           for words in commands):
+        st["cancelled"] = True
+    dispatched = {script for words in commands if (script := dispatch_script(words))}
+    if dispatched:
         st["dispatched"] = True
-        if any(is_code_run_dispatch(part) for _, _, part in shell_segments(cmd)):
+        if dispatched & {"code_run.py", "claude_run.py"}:
             m = VERDICT.search(out)
-            backgrounded = ((args or {}).get("background") is True or
-                            re.search(r"Background process started|yielded_to_background|promoted_from_foreground", out)
-                            or any(kw.get(key) for key in ("yielded_to_background", "promoted_from_foreground")))
+            backgrounded = (
+                (args or {}).get("background") is True or terminal_output.startswith("Background process started")
+                or any(payload.get("status") in ("yielded_to_background", "promoted_from_foreground", "backgrounded")
+                       or any(payload.get(key) for key in ("yielded_to_background", "promoted_from_foreground"))
+                       for payload in (terminal, kw))
+            )
             st["verdict"] = m.group(1) if m else "" if backgrounded else "NO_VERDICT"   # "" = still running
             st["untested"] = bool(UNTESTED.search(out))
             eng = ENGINE.search(out)
@@ -1420,9 +1514,13 @@ def on_transform_llm_output(response_text: str = "", **kw):
     # grilling continues while replies carry the footer; the turn the user started it counts even
     # if the model forgot the footer; the decision summary ends it
     st["grilling"] = "สรุปการตัดสินใจ" not in text and bool(GRILL_FOOTER.search(text) or st.get("grill_started"))
-    if st.get("vault_ctx") and response_text:
+    if response_text:
         waiting = [pid for pid in st.get("vault_proposed", []) if pid not in st.get("vault_applied", [])]
-        if (waiting or st.get("vault_write") or st.get("vault_ok")) and SAVED_CLAIM.search(text) and not st.get("vault_applied") and not re.search(r"ยังไม่|รอ.{0,10}อนุมัติ", text):
+        vault_write_turn = waiting or (st.get("vault_ctx") and not st.get("vault_history_only")
+                                       and (st.get("vault_write") or st.get("vault_ok")))
+        if (not st.get("vault_applied")
+                and (SAVED_VAULT_CLAIM.search(plain) or (vault_write_turn and SAVED_CLAIM.search(text)))
+                and not re.search(r"ยังไม่|รอ.{0,10}อนุมัติ", text)):
             return ("⚠️ ยังไม่ได้บันทึกอะไรลง Obsidian ครับ — รอบนี้ไม่มีการ apply "
                     "(vault เปลี่ยนได้หลังคุณอนุมัติเท่านั้น)\n\n"
                     + ("\n\n".join(st["vault_out"]) + "\n\nตอบ \"อนุมัติ\" เพื่อบันทึก หรือบอกว่าอยากแก้ตรงไหน"

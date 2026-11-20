@@ -1008,6 +1008,30 @@ class SithGuard(unittest.TestCase):
         self.g.on_post_tool_call(tool_name="terminal", session_id="s", args=out["args"], result='{"verdict":"FAIL"}')
         self.assertIn("verdict = FAIL", self.g.on_transform_llm_output(response_text="เสร็จแล้ว", session_id="s"))
 
+    def test_dispatch_ignores_quoted_heredoc_markers_and_hflow_help(self):
+        for cmd, expected in (("echo '<<'; code_run.py --model local", True),
+                              ("hflow.py --pipeline --help", False),
+                              ("hflow.py --pipeline; echo --help", True),
+                              ("cat <<'EOF'; code_run.py --model local\nbrief\nEOF", True),
+                              ("cat <<'EOF'\nbrief\nEOF\nclaude_run.py --model opus", True)):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.g.is_dispatch_cmd(cmd), expected)
+
+    def test_terminal_post_hook_uses_result_status_and_metadata(self):
+        cmd = f"{self.g.CODE_RUN} --model local"
+        for result, status, dispatched, verdict in (
+                ({"status": "blocked", "output": ""}, "", False, ""),
+                ("[sith-guard] Do not call this command", "", False, ""),
+                ({"status": "yielded_to_background", "output": ""}, "", True, ""),
+                ("ok", "yielded_to_background", True, ""),
+                ({"output": "ok", "promoted_from_foreground": False}, "", True, "NO_VERDICT")):
+            with self.subTest(result=result, status=status):
+                self.turn("fix bug")
+                self.g.on_post_tool_call(tool_name="terminal", args={"command": cmd}, result=result,
+                                         session_id="s", status=status)
+                self.assertEqual(self.g._st("s")["dispatched"], dispatched)
+                self.assertEqual(self.g._st("s")["verdict"], verdict)
+
     def test_asking_for_sessions_runs_the_list(self):
         ctx = self.turn("เปิดดู session ที่มีหน่อย")["context"]
         self.assertIn("code_run.py --sessions --open", ctx)
@@ -1151,6 +1175,50 @@ class SithGuard(unittest.TestCase):
         out = self.vault_cmd("propose", "create", "--note", "Android Export", stdin="SDK ก่อน\n")
         self.assertIn("not approved", self.vault_cmd("apply", self.proposed_id(out)))
 
+    def test_generic_save_claim_on_non_vault_turn_is_preserved(self):
+        for user, command, reply in (
+                ("check status", "", "บันทึก config.toml แล้วครับ"),
+                ("update config.toml", "grep vault.py README.md", "บันทึก config.toml แล้วครับ"),
+                ("update config.toml", "vault.py --help", "บันทึก config.toml แล้วครับ ส่วน Obsidian เปิดดูได้ครับ"),
+                ("ดู current jobs", "", "บันทึกความจำแล้วครับ"),
+                ("check status", "", "I haven't saved anything to Obsidian.")):
+            with self.subTest(user=user, command=command, reply=reply):
+                self.turn(user)
+                if command:
+                    self.g.on_post_tool_call(tool_name="terminal", session_id="s",
+                                             args={"command": command}, result="usage: vault.py")
+                self.assertIsNone(self.g.on_transform_llm_output(response_text=reply, session_id="s"))
+
+    def test_unapplied_vault_save_claim_is_replaced(self):
+        for user, reply in (("บันทึกลง Obsidian ให้หน่อย", "บันทึกเรียบร้อยครับ"),
+                            ("check status", "บันทึกลง Obsidian แล้วครับ"),
+                            ("check status", "บันทึกไว้ในโน้ตเรียบร้อยแล้วครับ"),
+                            ("check status", "Saved the summary to the vault.")):
+            with self.subTest(user=user, reply=reply):
+                self.turn(user)
+                out = self.g.on_transform_llm_output(response_text=reply, session_id="s")
+                self.assertIn("รอบนี้ไม่มีการ apply", out or "")
+
+    def test_unapplied_vault_proposal_is_shown_on_a_turn_without_vault_keywords(self):
+        self.vault_setup(approval="always")
+        self.turn("ขอเพิ่มเรื่อง Android SDK")
+        proposal = self.vault_cmd("propose", "append", "--note", "Godot Notes", stdin="SDK ก่อน\n")
+        pid = self.proposed_id(proposal)
+        for reply, expected in (("เพิ่มแล้วครับ", "รอบนี้ไม่มีการ apply"),
+                                ("รออนุมัติครับ", "รออนุมัติ (ยังไม่ได้เขียนลง vault)")):
+            with self.subTest(reply=reply):
+                out = self.g.on_transform_llm_output(response_text=reply, session_id="s")
+                self.assertIn(expected, out or "")
+                self.assertIn(pid, out)
+
+    def test_pending_vault_proposal_does_not_turn_config_update_into_vault_save(self):
+        self.vault_setup(approval="always")
+        self.turn("จดลง Obsidian ว่าต้องลง Android SDK")
+        proposal = self.vault_cmd("propose", "append", "--note", "Godot Notes", stdin="SDK ก่อน\n")
+        history = [{"role": "assistant", "content": proposal}]
+        self.g.on_pre_llm_call(session_id="s", user_message="update config.toml", conversation_history=history)
+        self.assertIsNone(self.g.on_transform_llm_output(response_text="บันทึก config.toml แล้วครับ", session_id="s"))
+
     def test_vault_read_only_shell_is_allowed(self):
         vault = self.vault_setup()
         self.turn("ไฟล์ใน Obsidian มีอะไรบ้าง")
@@ -1184,6 +1252,31 @@ class SithGuard(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.g.vault_read_only(cmd))
                 self.assertEqual(self.g.on_pre_tool_call(tool_name="terminal", args={"command": cmd})["action"], "block")
+
+    def test_vault_shell_blocks_writes_in_connected_segments(self):
+        vault = self.vault_setup()
+        for cmd in (f'ls "{vault}" | tee output.txt', f'ls "{vault}" | cat > output.txt',
+                    f'cat <<EOF; touch "{vault}/x"\nhello\nEOF',
+                    f'cat <<EOF\nhello\nEOF\ntouch "{vault}/x"', f'echo "<<"; touch "{vault}/x"',
+                    'touch "$OBSIDIAN_VAULT_PATH/Ideas.md"', 'touch "runs/"vault/x',
+                    f'find "{vault}" -execdir echo {{}} \\;',
+                    f'cd "{vault}"; grep --file=Private/diary.md Ideas.md'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.g.vault_read_only(cmd))
+                out = self.g.on_pre_tool_call(tool_name="terminal", args={"command": cmd})
+                self.assertEqual((out or {}).get("action"), "block")
+        self.assertEqual(self.g.vault_read_only(f'echo x > output.txt; ls "{vault}" | head -5'), "")
+
+    def test_vault_shell_checks_terminal_workdir(self):
+        vault = self.vault_setup()
+        for cmd, workdir in (("touch Ideas.md", vault), ("cat Private/diary.md", vault),
+                             ("ls", vault / "Private")):
+            with self.subTest(cmd=cmd, workdir=workdir):
+                out = self.g.on_pre_tool_call(tool_name="terminal",
+                                              args={"command": cmd, "workdir": str(workdir)})
+                self.assertEqual((out or {}).get("action"), "block")
+        self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal",
+                                                 args={"command": "ls", "workdir": str(vault)}))
 
     # ---- computer use
     def cu(self, **args):
