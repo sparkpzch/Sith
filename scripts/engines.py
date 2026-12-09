@@ -10,6 +10,7 @@ how to read its event stream.
                                  models.env preset — local llama-server, LM Studio, OpenRouter…
     codex:<PRESET>               OpenAI Codex CLI on a preset whose server speaks the Responses API,
                                  or codex:CODEX = Codex's own ChatGPT login
+    antigravity:<model>          Native Google Antigravity CLI model discovery; execution blocked
 
 Spec shortcuts: `sonnet` = claude:sonnet · `LOCAL` = hermes:LOCAL · `local` / `api` = the engine
 config/models.env names in CODE_LOCAL / CODE_API. Every engine's events are translated into the
@@ -35,12 +36,17 @@ CODEX_LOGIN = "CODEX"            # codex:CODEX = Codex on its own ChatGPT login 
 COST = {"claude": "Claude Pro quota", "local": "free (runs at home)", "api": "paid per token",
         "codex-login": "ChatGPT plan quota"}
 POINTED = Path(os.environ.get("HFLOW_CLAUDE_STATE", flow_models.ROOT / "runs" / "claude")) / "coder-preset.json"
+ANTIGRAVITY_UNSUPPORTED = "Antigravity execution is unsupported until sandbox and effective scope are verified"
+AGY_DISCOVERY_TIMEOUT = 5
+AGY_MODEL_ROW = re.compile(r"[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)(?: {2,}| *\t[ \t]*)([^\s].*)")
+AGY_LOGIN_REQUIRED = re.compile(r"\b(?:not (?:signed|logged) in|(?:please|to continue,?) (?:sign|log) in|"
+                                r"(?:sign|log) in by launch(?:ing)?|launch(?:ing)?\b[^\n]*\b(?:sign|log) in)\b", re.I)
 
 
 @dataclass
 class Engine:
-    kind: str                      # claude | hermes | codex
-    model: str                     # claude alias, or the preset's model id
+    kind: str                      # claude | hermes | codex | antigravity
+    model: str                     # native model name or the preset's model id
     preset: str = ""               # models.env preset (hermes / codex)
     info: dict = field(default_factory=dict)
 
@@ -52,6 +58,8 @@ class Engine:
     def label(self) -> str:
         if self.kind == "claude":
             return f"Claude Code ({self.model})"
+        if self.kind == "antigravity":
+            return f"Google Antigravity ({self.model})"
         name = {"hermes": "Hermes coder", "codex": "Codex"}[self.kind]
         return f"{name} ({self.preset}: {self.model})" if self.preset != CODEX_LOGIN else f"{name} (ChatGPT login)"
 
@@ -59,6 +67,8 @@ class Engine:
     def cost(self) -> str:
         if self.kind == "claude":
             return COST["claude"]
+        if self.kind == "antigravity":
+            return "unknown"
         if self.preset == CODEX_LOGIN:
             return COST["codex-login"]
         url = self.info.get("base_url", "")
@@ -83,6 +93,11 @@ def models_cfg() -> dict[str, str]:
 
 def parse(spec: str, cfg: dict[str, str] | None = None) -> Engine:
     """'sonnet' · 'claude:opus' · 'hermes:LOCAL' · 'codex:OPENROUTER' · 'LOCAL' · 'local' · 'api'."""
+    prefix, sep, model = (spec or "").partition(":")
+    if prefix.lower() == "antigravity":
+        if not sep or not model.strip() or not model.isprintable():
+            raise SpecError("use antigravity:<model> with a nonempty, printable model name")
+        return Engine("antigravity", model)
     cfg = cfg if cfg is not None else models_cfg()
     raw = (spec or "").strip()
     alias = {"local": "CODE_LOCAL", "api": "CODE_API", "review": "CODE_REVIEWER"}.get(raw.lower())
@@ -108,7 +123,9 @@ def parse(spec: str, cfg: dict[str, str] | None = None) -> Engine:
             raise SpecError(f"bad Claude model {name!r}")
         return Engine("claude", name.lower() if name.lower() in CLAUDE_MODELS else name)
     if kind not in ("hermes", "codex"):
-        raise SpecError(f"unknown engine {kind!r} (claude, hermes, codex)")
+        if kind == "antigravity":
+            raise SpecError("select Antigravity explicitly with antigravity:<model>")
+        raise SpecError(f"unknown engine {kind!r} (claude, hermes, codex, antigravity)")
     preset = name.upper()
     if kind == "codex" and preset == CODEX_LOGIN:
         return Engine("codex", "", CODEX_LOGIN)
@@ -143,8 +160,48 @@ def _key(info: dict) -> str:
     return os.environ.get(var) or flow_models.read_env_file(flow_models.HERMES_HOME / ".env").get(var, "")
 
 
+def discover_antigravity() -> tuple[str, str, dict[str, str]]:
+    """Return a discovery verdict, safe diagnostic, and the native slug-to-label catalog."""
+    agy = shutil.which("agy")
+    if not agy:
+        return "ENGINE_MISSING", "agy was not found on PATH", {}
+    # Native CLI owns its login. Keep other providers' credentials out of the child environment.
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
+    env.update(TERM="dumb", NO_COLOR="1")
+    try:
+        proc = subprocess.run([agy, "models"], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace",
+                              timeout=AGY_DISCOVERY_TIMEOUT, env=env)
+    except subprocess.TimeoutExpired:
+        return "DISCOVERY_UNKNOWN", f"agy models timed out after {AGY_DISCOVERY_TIMEOUT}s", {}
+    except OSError:
+        return "DISCOVERY_UNKNOWN", "could not launch agy models", {}
+    if proc.returncode:
+        if AGY_LOGIN_REQUIRED.search(proc.stderr + "\n" + proc.stdout):
+            return "NOT_LOGGED_IN", "for model discovery, sign in by launching agy yourself in Terminal", {}
+        return "DISCOVERY_UNKNOWN", f"agy models failed (exit {proc.returncode})", {}
+    models = {}
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        row = AGY_MODEL_ROW.fullmatch(line)
+        if not row or not row[2].isprintable() or "\ufffd" in row[2] or row[1] in models:
+            return "DISCOVERY_UNKNOWN", "agy models returned an unrecognized catalog", {}
+        models[row[1]] = row[2].rstrip()
+    if not models:
+        return "DISCOVERY_UNKNOWN", "agy models returned an empty catalog", {}
+    return "", "", models
+
+
 def preflight(engine: Engine, quick: bool = False) -> tuple[str, str]:
     """('', '') when the engine can run now, else (verdict, why). Costs nothing."""
+    if engine.kind == "antigravity":
+        verdict, why, models = discover_antigravity()
+        if verdict:
+            return verdict, why
+        if engine.model not in models and engine.model not in models.values():
+            return "MODEL_UNKNOWN", "selected model was not listed by agy models; see --engines"
+        return "ENGINE_UNSUPPORTED", ANTIGRAVITY_UNSUPPORTED
     if engine.kind == "claude":
         if not shutil.which("claude"):
             return "ENGINE_MISSING", "the claude CLI is not installed"
@@ -267,6 +324,8 @@ def build(engine: Engine, brief: str, workdir: Path, *, resume: str = "", tools:
           max_turns: int = 20, timeout: int = 900, read_only: bool = False,
           extra_system: str = "") -> tuple[list[str], str | None]:
     """(argv, stdin text) for one run."""
+    if engine.kind == "antigravity":
+        raise SpecError(ANTIGRAVITY_UNSUPPORTED)
     if engine.kind == "claude":
         cmd = ["claude", "-p", brief, "--model", engine.model, "--output-format", "stream-json", "--verbose",
                "--max-turns", str(max_turns),

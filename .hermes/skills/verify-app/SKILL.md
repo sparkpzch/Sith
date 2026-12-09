@@ -1,6 +1,6 @@
 ---
 name: verify-app
-description: Verify all six Wi-Fi workflow optimization phases offline through registered handlers, native clarification and hardware/transport doubles.
+description: Verify Wi-Fi workflow optimization and Antigravity discovery and dispatch stops offline.
 ---
 
 # Wi-Fi workflow verification
@@ -128,3 +128,48 @@ Real radio/VM/SSH/GPU performance, physical cleanup, native GUI rendering and pe
 remain UNVERIFIED. Fixture directories clean up through context managers; no persistent
 services start. Keep verification evidence. Never delete user evidence, reset unrelated
 work, kill unrelated processes or automatically clean original captures.
+
+## Antigravity discovery and dispatch stop
+
+Use the repository root and an installed Python. This is a finite CLI journey. The verifier
+creates a temporary project, HOME, PStack state and exclusive executable search path. Its
+synthetic `agy` responds only to `models` on closed stdin. A synthetic `claude` records any
+unexpected fallback attempt. Neither executable has network or authentication behavior.
+The only readiness requirement is that Python can spawn the fixture executables from a
+writable temporary directory.
+
+```sh
+git rev-parse HEAD
+git --no-optional-locks status --short
+python3 -B -m unittest evals.test_antigravity evals.test_engines_gateway
+python3 -B scripts/verify_antigravity.py --offline
+```
+
+The same verifier drives the provider-free doctor through the actual CLI. For a standalone
+doctor report, run the following command and expect exit `9`, `verdict` `BLOCKED`, and
+`reason` `PROVIDER_BOUNDARY_UNVERIFIED`.
+
+```sh
+python3 -B scripts/code_run.py --antigravity-probe doctor --model antigravity:gemini-3.8-flash-low
+```
+
+The verifier supplies an isolated configuration path that would fail if read. It checks the
+structured missing prerequisites, zero executable calls, and unchanged project and history.
+Malformed model specs, reserved `plan` and `edit` cases, and combinations with discovery,
+resume, or check flags must exit `2` without launching anything.
+
+The test suite and verifier must exit zero. The verifier records each `code_run.py` command,
+exit code, and output. `--engines` lists the supplied fixture IDs with `pricing unknown` and
+`execution unsupported`, or displays `ENGINE_MISSING`, `NOT_LOGGED_IN`, or `DISCOVERY_UNKNOWN`.
+Explicit selection stops with the corresponding verdict, `MODEL_UNKNOWN`, or
+`ENGINE_UNSUPPORTED`. Sign-in required exits `6`; the other selection stops exit `9`. The
+verifier compares the exact selected name, subprocess argv, and fixture state. It asserts that
+plan/edit/resume attempts never run the supplied `--check` or `--runtime-check` canaries,
+launch a fallback, create a session, or change existing history. The temporary directory is
+removed after the run. Retain the verifier output, revision, and working-tree status as evidence.
+
+Run these same commands under the existing locked check sandbox when available. If the sandbox
+refuses to start, retain the refusal and report sandboxed verification as blocked. Offline
+evidence covers the production dispatch stop and catalog handling against synthetic output.
+Signed-in discovery, permission enforcement, terminal events, and native resume require
+separately authorized live validation. See [PStack's Antigravity support gates](../../../docs/pstack-hermes.md#google-antigravity-cli).

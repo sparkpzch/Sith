@@ -9,7 +9,7 @@ running anything, and looped on `clarify` until the turn timed out. These hooks 
                         with the "grill-me ข้อ N" footer): then "1"/"b"/"ให้ Claude" answer the
                         question and must not trigger a dispatch
   pre_tool_call         one `clarify` per turn (none after the user already chose); no raw
-                        `claude -p` (must go through code_run.py); `code_run.py --undo` only when the
+                        `claude -p` or `agy` (use code_run.py); `code_run.py --undo` only when the
                         user asked to undo
   coding routes         (a) local → code_run.py --model local (software) or hflow (research / reports /
                         "ให้ทีมทำ"); (b) Claude → code_run.py --model <haiku|sonnet|opus>; (c) API →
@@ -104,9 +104,9 @@ ENGINES_ASK = re.compile(r"(engine|เอนจิน|โมเดล|model|prov
 INTERPRETER_PREFIX = re.compile(r"\bpython3?\s+((?:~|/Users/[^/\s]+)/Downloads/_Work/Sith/scripts/(?:hflow|claude_run|code_run|jobs|vault)\.py)")
 # Legacy export for callers; hook decisions use is_dispatch_cmd below, never this cross-segment regex.
 DISPATCH_CMD = re.compile(r"hflow\.py\b.*--pipeline|(?:claude|code)_run\.py\b"
-                          r"(?![^<\n]*\s--(?:sessions|projects|show|watch|engines|diff|undo|cancel)\b)")
+                          r"(?![^<\n]*\s--(?:sessions|projects|show|watch|engines|diff|undo|cancel|antigravity-probe)\b)")
 RUN_INSPECTION = {"--help", "-h", "--playbooks", "--sessions", "--projects", "--show", "--watch",
-                  "--engines", "--diff", "--undo", "--cancel"}
+                  "--engines", "--diff", "--undo", "--cancel", "--antigravity-probe"}
 HEREDOC_DELIMITER = re.compile(r"""<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|\\?([^\s;&|<>()]+))""")
 
 
@@ -1019,7 +1019,7 @@ def on_pre_llm_call(**kw):
     elif CHOSE_LOCAL.search(msg) or CHOSE_API.search(msg):
         st["model_pref"] = ""          # a new task on another engine: the old Claude pick no longer applies
     st.update(clarify=0, dispatched=False, pending="", grill_started=False, cancelled=False, work=bool(WORK.search(msg) and not QUESTION_ASK.search(msg)) or bool(pending), verdict="",
-              untested=False, vault_ok=[], vault_proposed=[], vault_out=[], vault_applied=[],
+              untested=False, antigravity_result=False, vault_ok=[], vault_proposed=[], vault_out=[], vault_applied=[],
               vault_ctx=bool(VAULT_ASK.search(msg)), vault_write=bool(VAULT_WRITE.search(msg)), vault_history_only=False,
               undo_ok=bool(UNDO_ASK.search(msg)))
     if wifi_brief:
@@ -1088,7 +1088,7 @@ def on_pre_llm_call(**kw):
         st["choice"] = ""
         return {"context": (
             f"[sith-guard] The user asks which models / engines can work right now. Run `{CODE_RUN} --engines` "
-            "and reply with a short list: what works now (✓) with its cost (free / Claude quota / paid), what is "
+            "and reply with a short list: what works now (✓) with its reported cost, what is "
             "down (✗) and why in a few words. Do not dispatch anything.")}
     if UNDO_ASK.search(msg) and re.search(r"แก้|งาน|โค้ด|code|run|change|ไฟล์|file|project|โปรเจกต์", msg, re.I) \
             and not st["vault_ctx"]:
@@ -1232,6 +1232,11 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
         # `python3 hflow.py <<'BRIEF'` trips Hermes' interpreter-heredoc approval; the scripts are
         # executable, so call them directly (the heredoc is the task brief, not code).
         direct = INTERPRETER_PREFIX.sub(r"\1", cmd)
+        if any(os.path.basename(words[0]) == "agy"
+               for _, _, part in shell_segments(direct) if (words := run_command(part))):
+            return {"action": "block", "message": (
+                f"[sith-guard] Use `{CODE_RUN} --engines` to discover Antigravity models. "
+                "Native Antigravity coding is currently unsupported. Any sign-in is user-operated.")}
         head = "; ".join(part for _, _, part in shell_segments(direct))
         if re.search(r"vault\.py\s+approve\b", head):
             return {"action": "block", "message": (
@@ -1473,10 +1478,12 @@ def on_post_tool_call(tool_name: str = "", args: dict | None = None, result: str
             )
             st["verdict"] = m.group(1) if m else "" if backgrounded else "NO_VERDICT"   # "" = still running
             st["untested"] = bool(UNTESTED.search(out))
+            st["antigravity_result"] = bool(re.search(r'"engine"\s*:\s*"antigravity:', terminal_output))
             eng = ENGINE.search(out)
             m = MODEL_ID.search(out) or (eng if eng and not eng.group(1).startswith("claude:") else None) \
                 or MODEL_ALIAS.search(out)
-            if m and st["verdict"] not in ("NOT_LOGGED_IN", "DRY_RUN", "NO_VERDICT", "PROVIDER_DOWN"):
+            if m and not st["antigravity_result"] and st["verdict"] not in (
+                    "NOT_LOGGED_IN", "DRY_RUN", "NO_VERDICT", "PROVIDER_DOWN"):
                 _set_label(st.get("model", ""), m.group(1))
 
 
@@ -1552,7 +1559,9 @@ def on_transform_llm_output(response_text: str = "", **kw):
                    "UNVERIFIED": "ไม่มี check ที่รันได้ จึงพิสูจน์ไม่ได้ว่าถูก",
                    "DRY_RUN": "เป็นการทดลอง (dry run) — ยังไม่ได้แก้อะไร",
                    "LIMIT": "โควตา Claude หมด ต้องรอรีเซ็ต (หรือเลือกโมเดลอื่น: ถามผมว่า \"ตอนนี้ใช้โมเดลไหนได้บ้าง\")",
-                   "NOT_LOGGED_IN": "CLI ยังไม่ได้ login — รัน `claude /login` (หรือ `codex login`) ใน Terminal ครั้งเดียว แล้วสั่งใหม่",
+                   "NOT_LOGGED_IN": ("Antigravity ต้องลงชื่อเข้าใช้ด้วย `agy` ใน Terminal ของผู้ใช้เพื่อดูรายชื่อโมเดล "
+                                     "การรันงานโค้ดยังไม่รองรับ" if st.get("antigravity_result") else
+                                     "CLI ยังไม่ได้ login — รัน `claude /login` (หรือ `codex login`) ใน Terminal ครั้งเดียว แล้วสั่งใหม่"),
                    "PROVIDER_DOWN": "โมเดลที่เลือกใช้ไม่ได้ตอนนี้ ยังไม่ได้เริ่มงาน — เลือกตัวอื่นจากรายการที่ใช้ได้",
                    "PROVIDER_ERROR": "model server ล่มกลางทาง ยังไม่มีไฟล์ไหนถูกแก้ — ลองใหม่หรือเลือกโมเดลอื่น",
                    "BUSY": "มีงานอื่นกำลังแก้โฟลเดอร์นี้อยู่ — รอให้จบหรือสั่งหยุดก่อน",

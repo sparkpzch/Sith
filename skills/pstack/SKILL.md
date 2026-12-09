@@ -23,6 +23,9 @@ Do not call the tool-free artifact runner to edit a project. Audit commands stay
 1. Establish project folder, user-visible success, constraints and chosen playbook.
    Use the persona's existing engine selection; reuse a model already chosen for this task.
    No extra model menu or approval layer. Do not silently choose a paid fallback.
+   `--engines` can discover models from `agy`. An explicit `antigravity:<model>` selection
+   stops before dispatch until the effective sandbox and scope are verified. Report the
+   stop and retain the user's model choice. Sign-in is user-operated and enables discovery.
 2. Read [verification](references/verification.md). Find the existing app-driving harness.
    For a complex/unclear change use `--plan` first; no edits during planning.
 3. Send a self-contained brief through `~/Downloads/_Work/Sith/scripts/code_run.py`:

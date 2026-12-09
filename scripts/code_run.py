@@ -1061,6 +1061,8 @@ def review(implementer: engines.Engine, spec: str, workdir: Path, before: str, a
         rev = engines.parse(spec, cfg)
     except engines.SpecError as exc:
         return {"status": "skipped", "why": str(exc)}
+    if rev.kind == "antigravity":
+        return {"status": "skipped", "why": engines.ANTIGRAVITY_UNSUPPORTED}
     if (rev.kind, rev.model, rev.preset) == (implementer.kind, implementer.model, implementer.preset):
         return {"status": "skipped", "why": f"reviewer {rev.spec} is the same model that wrote the change"}
     verdict, why = engines.preflight(rev, quick=True)
@@ -1115,13 +1117,13 @@ def pick_engine(spec: str, cfg: dict, allow_fallback: bool) -> tuple[engines.Eng
     if not verdict:
         return eng, {}
     tried = [{"engine": eng.spec, "verdict": verdict, "why": why}]
-    if allow_fallback and verdict not in ("NOT_LOGGED_IN",):
+    if allow_fallback and eng.kind != "antigravity" and verdict != "NOT_LOGGED_IN":
         for alt in [a.strip() for a in cfg.get("CODE_FALLBACK", "").split(",") if a.strip()]:
             try:
                 cand = engines.parse(alt, cfg)
             except engines.SpecError:
                 continue
-            if cand.spec == eng.spec:
+            if cand.kind == "antigravity" or cand.spec == eng.spec:
                 continue
             v, w = engines.preflight(cand)
             if not v:
@@ -1189,17 +1191,46 @@ def cmd_engines() -> int:
     print("Coding engines (code_run.py --model …)\n")
     for r in rows:
         print(f"  {'✓' if r['ok'] else '✗'} {r['spec']:<20} {r.get('cost', ''):<20} {'' if r['ok'] else short(r['why'], 70)}")
+    print("\nGoogle Antigravity (agy)")
+    verdict, why, models = engines.discover_antigravity()
+    if verdict:
+        print(f"  ✗ {verdict}: {why}")
+    for slug, label in models.items():
+        print(f"  ✗ antigravity:{slug}  {label}  (pricing unknown; execution unsupported)")
+    print(f"  {engines.ANTIGRAVITY_UNSUPPORTED}.")
     print("\nshortcuts in config/models.env:")
     for k in ("CODE_LOCAL", "CODE_API", "CODE_REVIEWER", "CODE_FALLBACK"):
         print(f"  {k:<14} = {cfg.get(k, '') or '(not set)'}")
     return 0
 
 
+def antigravity_doctor(spec: str | None) -> int:
+    # Keep this local. Native discovery is a separate command that starts agy.
+    if not spec or spec.partition(":")[0].lower() != "antigravity":
+        return fail("Antigravity doctor requires an explicit --model antigravity:<model>")
+    try:
+        engine = engines.parse(spec, {})
+    except engines.SpecError as exc:
+        return fail(str(exc))
+    print(json.dumps({
+        "verdict": "BLOCKED",
+        "probe": "doctor",
+        "engine": engine.spec,
+        "model": engine.model,
+        "reason": "PROVIDER_BOUNDARY_UNVERIFIED",
+        "missing_evidence": ["whole_process_isolation", "protected_native_auth", "synthetic_filesystem_scope",
+                             "provider_only_egress"],
+        "message": "This build has no qualified Antigravity provider boundary. No provider process started.",
+    }, ensure_ascii=False))
+    return 9
+
+
 def main(default_engine: str = "") -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--workdir", type=Path)
     ap.add_argument("--model", help="engine:model — sonnet / opus / haiku (Claude Code), hermes:<PRESET> or just "
-                                    "<PRESET>, codex:<PRESET>, local / api (models.env CODE_LOCAL / CODE_API)")
+                                    "<PRESET>, codex:<PRESET>, antigravity:<model> (discovery only), "
+                                    "local / api (models.env CODE_LOCAL / CODE_API)")
     ap.add_argument("--resume", metavar="SESSION_ID")
     ap.add_argument("--new", action="store_true", help="start a fresh session instead of continuing the folder's last one")
     ap.add_argument("--check", action="append", default=[], help="acceptance command, exit 0 = pass (repeatable)")
@@ -1230,9 +1261,16 @@ def main(default_engine: str = "") -> int:
                     help="restore the files the last run changed (edits made after it are kept)")
     ap.add_argument("--diff", nargs="?", const="", metavar="N|FOLDER", help="what the last run changed")
     ap.add_argument("--engines", action="store_true", help="which engines / models can run now, and their cost")
+    ap.add_argument("--antigravity-probe", choices=("doctor",),
+                    help="report live prerequisites locally; requires --model antigravity:<model>")
     ap.add_argument("--open", action="store_true",
                     help="with --sessions/--show: also open it in a Terminal window (pick / follow there)")
     args = ap.parse_args()
+    if args.antigravity_probe:
+        if any(value != ap.get_default(key) for key, value in vars(args).items()
+               if key not in ("antigravity_probe", "model")):
+            return fail("--antigravity-probe doctor accepts only --model")
+        return antigravity_doctor(args.model)
     if args.playbooks:
         print(json.dumps(pstack_workflow.PLAYBOOKS, ensure_ascii=False, indent=2))
         return 0
@@ -1271,6 +1309,14 @@ def main(default_engine: str = "") -> int:
     brief = sys.stdin.read().strip()
     if not brief:
         return fail("empty brief on stdin")
+    if wanted.kind == "antigravity":
+        # Stop before touching project history or checks, including dry runs and resumes.
+        verdict, why = engines.preflight(wanted)
+        if verdict != "ENGINE_UNSUPPORTED":
+            why += f". {engines.ANTIGRAVITY_UNSUPPORTED}"
+        print(json.dumps({"verdict": verdict, "engine": wanted.spec, "model": wanted.model,
+                          "message": f"{why}. No coding run started."}, ensure_ascii=False))
+        return 6 if verdict == "NOT_LOGGED_IN" else 9
     try:
         tools = BASE_TOOLS + extra_tools(args.allow)
     except ValueError as exc:

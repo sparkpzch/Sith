@@ -80,7 +80,7 @@ User ─► Sith (chat) ─┬─ คำถาม / งานสั้น ──
 | `profiles/sith/` | SOUL.md + skin ของ Sith |
 | `profiles/flow-*/SOUL.md` | System prompt ของแต่ละ role (`flow-coder` = engine hermes ของ code_run) |
 | `scripts/code_run.py` | **harness เขียนโค้ด** (ชื่อเดิม `claude_run.py` ยังใช้ได้) |
-| `scripts/engines.py` | adapter ของแต่ละ engine (claude / hermes / codex) + health check |
+| `scripts/engines.py` | adapter ของแต่ละ engine (claude / hermes / codex) + health check และ Antigravity discovery |
 | `scripts/snapshot.py` | checkpoint โฟลเดอร์ (shadow git นอกโปรเจกต์) → undo / diff |
 | `scripts/setup-profiles.sh` | สร้าง/อัปเดต flow profiles ตาม models.env + จำกัด tools ราย role |
 | `scripts/setup-sith.sh` | ติดตั้ง Sith (persona, skin, guard, skills, model + fallback) |
@@ -324,6 +324,7 @@ Sith เป็นหัวหน้า ส่วน engine เป็นคนล
 | `hermes:<PRESET>` / `<PRESET>` | Hermes เป็น coding agent ตัวเดียว (profile `flow-coder`: coding posture + verify-on-stop) บน preset ไหนก็ได้ | ตาม preset |
 | `codex:<PRESET>` | Codex CLI — server ของ preset ต้องมี **Responses API** (ไม่มี → `ENGINE_UNSUPPORTED` ใช้ `hermes:` แทน) | ตาม preset |
 | `codex:CODEX` | Codex บน login ChatGPT ของคุณ (`codex login`) | โควตา ChatGPT |
+| `antigravity:<model>` | Google Antigravity CLI (`agy`) · `--engines` แสดงโมเดลที่ CLI คืนมา · ยังไม่รองรับการรันงานโค้ด | ไม่ทราบ |
 
 ```bash
 code_run.py --engines                       # ตอนนี้อะไรใช้ได้ + ค่าใช้จ่าย (Sith: "ตอนนี้โมเดลไหนใช้ได้บ้าง")

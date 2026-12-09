@@ -1081,6 +1081,9 @@ class SithGuard(unittest.TestCase):
         self.assertIn("--model opus", out["args"]["command"])
         out = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={"command": run.format("local")})
         self.assertTrue(out is None or "--model local" in out["args"]["command"])
+        model = "'antigravity:Fixture Model (High)'"
+        out = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={"command": run.format(model)})
+        self.assertTrue(out is None or f"--model {model}" in out["args"]["command"])
 
     def test_undo_only_when_asked(self):
         self.turn("สร้างเว็บต่อ")
@@ -1115,6 +1118,35 @@ class SithGuard(unittest.TestCase):
         block = self.g.on_pre_tool_call(tool_name="terminal", session_id="s",
                                         args={"command": "cd /x && claude -p 'fix' --model opus"})
         self.assertEqual(block["action"], "block")
+
+    def test_direct_antigravity_block_leaves_pending_approval_in_place(self):
+        pending = {"call_id": "existing-approval"}
+        self.g._st("s")["wifi_scan_menu"] = pending
+        for command in ("agy", "agy --print 'fixture'", "cd /tmp && env TERM=dumb /opt/homebrew/bin/agy models"):
+            with self.subTest(command=command):
+                args = {"command": command}
+                block = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args=args)
+                self.assertEqual(block["action"], "block")
+                self.g.on_post_tool_call(tool_name="terminal", session_id="s", args=args,
+                                         result=block["message"], status="blocked")
+                self.assertIs(self.g._st("s")["wifi_scan_menu"], pending)
+
+    def test_antigravity_login_result_does_not_claim_dispatch_succeeded(self):
+        args = {"command": f"{self.g.CODE_RUN} --workdir /tmp --model 'antigravity:Fixture Model'"}
+        report = {"verdict": "NOT_LOGGED_IN", "engine": "antigravity:Fixture Model"}
+        self.g.on_post_tool_call(tool_name="terminal", args=args, session_id="s",
+                                 result=json.dumps({"output": json.dumps(report)}))
+        out = self.g.on_transform_llm_output(response_text="The work is done.", session_id="s")
+        self.assertIn("`agy`", out)
+        self.assertNotIn("`claude /login`", out)
+
+    def test_antigravity_doctor_is_inspection(self):
+        args = {"command": f"{self.g.CODE_RUN} --antigravity-probe=doctor --model antigravity:fixture",
+                "background": True}
+        self.assertFalse(self.g.is_dispatch_cmd(args["command"]))
+        self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args=args))
+        self.g.on_post_tool_call(tool_name="terminal", args=args, session_id="s", result='{"verdict":"BLOCKED"}')
+        self.assertFalse(self.g._st("s")["dispatched"])
 
     def vault_setup(self, approval="auto"):
         """A copy of the fixture vault; vault.py (here and inside the guard) points at it."""
