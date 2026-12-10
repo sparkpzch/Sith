@@ -68,6 +68,9 @@ _state = _workflow_module('wifi_state')
 _bench = _workflow_module('benchmark_cache')
 _hints = _workflow_module('hint_store')
 _progress = _workflow_module('wifi_progress')
+_report = _workflow_module('wifi_report')
+_watch = _workflow_module('wifi_watch')
+_radius = _workflow_module('wifi_radius')
 _capture_plans = {}
 _benchmark_record = contextvars.ContextVar('wifi_benchmark_record', default=None)
 
@@ -118,8 +121,40 @@ def wifi_assess(ctx, args, session_id="", **kwargs):
     return json.dumps(_assess.assess(_artifacts_base(ctx), args), ensure_ascii=False)
 
 
+def wifi_preflight(ctx, args, session_id="", **kwargs):
+    try:
+        return json.dumps(_report.preflight(globals(), ctx, args, session_id), ensure_ascii=False)
+    except (ValueError, OSError, TypeError) as exc:
+        return json.dumps({'error': str(exc)})
+
+
+def wifi_report(ctx, args, session_id="", **kwargs):
+    try:
+        return json.dumps(_report.report(globals(), ctx, args, session_id), ensure_ascii=False)
+    except (ValueError, OSError, TypeError) as exc:
+        return json.dumps({'error': str(exc)})
+
+
+def wifi_prune(ctx, args, session_id="", **kwargs):
+    try:
+        return json.dumps(_report.prune(globals(), ctx, args, session_id), ensure_ascii=False)
+    except (ValueError, OSError, TypeError) as exc:
+        return json.dumps({'error': str(exc)})
+
+
+def wifi_watch(ctx, args, session_id="", **kwargs):
+    try:
+        return json.dumps(_watch.dispatch(globals(), ctx, args, session_id), ensure_ascii=False)
+    except (ValueError, OSError, TypeError) as exc:
+        return json.dumps({'error': str(exc)})
+
+
 def wifi_mitm(ctx, args, session_id="", **kwargs):
     return _mitm.handle(globals(), ctx, args, session_id)
+
+
+def wifi_radius(ctx, args, session_id="", **kwargs):
+    return _radius.handle(globals(), ctx, args, session_id)
 
 
 # ---- VM / SSH backend ----------------------------------------------------------------------
@@ -1739,6 +1774,20 @@ _DEFAULT_PHASE_ORDER = ["wordlist", "rules", "essid_seed", "digits", "phone_th",
 _HEX_UPPER = "0123456789ABCDEF"
 # Digit-mask lengths the auto 'digits' phase tries when the caller gives no explicit digit_len.
 _DEFAULT_DIGIT_LENGTHS = [8, 9, 10]
+# Offline hash families: pka = WPA/WPA2-PSK handshake (hashcat -m 22000); mschapv2 = MSCHAPv2
+# challenge/response captured by wifi_radius (hashcat -m 5500, same 3xDES-over-NT-hash core).
+_HASH_FAMILY_MODE = {'pka': 22000, 'mschapv2': 5500}
+_HASH_FAMILY_FILE = {'pka': '.22000', 'mschapv2': '.5500'}
+# mschapv2 evidence is a plain hash-line file: wordlist/rules/combinator only, no mask phases.
+_MSCHAPV2_PHASES = ('wordlist', 'rules', 'essid_seed', 'combinator')
+
+
+def _hash_family(args):
+    """Resolve the hash family for wifi_crack; anything but the two known families fails closed."""
+    family = (args.get('hash_family') or 'pka').strip().lower()
+    if family not in _HASH_FAMILY_MODE:
+        raise ValueError('hash_family must be pka (WPA/WPA2-PSK) or mschapv2 (wifi_radius captures)')
+    return family
 
 
 def _essid_seed_words(essid):
@@ -1830,16 +1879,24 @@ def _crack_plan(attack, wordlist, rule, mask, digit_lengths, phase_order, essid=
 
 
 def _crack_launch_script(jobdir, cap, total_budget, phase_cap, plan, seed_words=None,
-                         hashcat_bin="hashcat", hc_opts=""):
+                         hashcat_bin="hashcat", hc_opts="", mode=22000, suffix=".22000"):
     """Write a detached driver into the backend (VM over SSH, or the Mac host locally) and start it
     so it outlives the launching call. The driver runs the plan in order, stops at the first cracked
     key, and distributes total_budget (0 = unlimited) across phases with an optional per-phase cap
     (0 = none). hashcat_bin/hc_opts let the Mac backend point at its own hashcat + Metal device flags.
-    When the plan has an essid_seed phase, seed_words are written to "$SEED" for it to use."""
+    When the plan has an essid_seed phase, seed_words are written to "$SEED" for it to use.
+    mode/suffix select the hash family: pka converts .cap/.pcapng via hcxpcapngtool to .22000;
+    mschapv2 (.5500) uses the hash-line file as-is — no conversion tool involved."""
     calls = "\n".join(f'phase {shlex.quote(name)} {spec}' for name, spec in plan)
     seed_setup = ""
     if seed_words:
         seed_setup = "printf '%s\\n' " + " ".join(shlex.quote(w) for w in seed_words) + ' > "$SEED"\n'
+    if mode == 5500:
+        # mschapv2 evidence is already username::::response:challenge lines; use it directly.
+        hash_case = '  *) H="$CAP" ;;'
+    else:
+        hash_case = (f'  *{suffix}) H="$CAP" ;;\n'
+                     f'  *) H="$JOB/hash{suffix}"; hcxpcapngtool -o "$H" "$CAP" >/dev/null 2>&1 ;;')
     driver = r'''set +e
 umask 077
 JOB=@JOB@
@@ -1848,10 +1905,10 @@ TB=@TB@
 PC=@PC@
 HC=@HC@
 HCOPTS="@HCOPTS@"
+MODE=@MODE@
 SEED="$JOB/seed.txt"
 case "$CAP" in
-  *.22000) H="$CAP" ;;
-  *) H="$JOB/hash.22000"; hcxpcapngtool -o "$H" "$CAP" >/dev/null 2>&1 ;;
+@HASH_CASE@
 esac
 echo "$H" > "$JOB/hashpath"
 if [ ! -s "$H" ]; then echo NOHASH > "$JOB/state"; exit 0; fi
@@ -1867,8 +1924,8 @@ phase(){
   if [ "$PC" -gt 0 ] && { [ "$RT" -eq 0 ] || [ "$PC" -lt "$RT" ]; }; then RT="$PC"; fi
   RTF=""; [ "$RT" -gt 0 ] && RTF="--runtime $RT"
   echo "=== phase $NAME runtime=${RT} ===" >> "$JOB/log"
-  "$HC" -m 22000 --potfile-path "$POT" -o "$OUT" --quiet $HCOPTS $RTF "$@" >> "$JOB/log" 2>&1
-  if "$HC" -m 22000 --potfile-path "$POT" "$H" --show 2>/dev/null | grep -q ':'; then echo cracked > "$JOB/state"; fi
+  "$HC" -m "$MODE" --potfile-path "$POT" -o "$OUT" --quiet $HCOPTS $RTF "$@" >> "$JOB/log" 2>&1
+  if "$HC" -m "$MODE" --potfile-path "$POT" "$H" --show 2>/dev/null | grep -q ':'; then echo cracked > "$JOB/state"; fi
 }
 @CALLS@
 if [ "$(cat "$JOB/state" 2>/dev/null)" = running ]; then
@@ -1880,6 +1937,7 @@ exit 0
 '''
     for k, v in {"@JOB@": shlex.quote(jobdir), "@CAP@": _vm_token(cap), "@TB@": str(int(total_budget)),
                  "@PC@": str(int(phase_cap)), "@HC@": shlex.quote(hashcat_bin), "@HCOPTS@": hc_opts,
+                 "@MODE@": str(int(mode)), "@HASH_CASE@": hash_case,
                  "@SEED_SETUP@": seed_setup, "@CALLS@": calls}.items():
         driver = driver.replace(k, v)
     jq = shlex.quote(jobdir)
@@ -1897,13 +1955,21 @@ exit 0
     return launch
 
 
-def _parse_show(block):
-    """hashcat -m 22000 --show prints '<hash>:<password>'; the hash itself has no ':', so the
-    password is everything after the FIRST ':'. The ESSID is the 4th '*'-field of the hash, hex."""
+def _parse_show(block, mode=22000):
+    """hashcat --show prints '<hash>:<password>'. For -m 22000 the hash has no ':' (password is
+    everything after the FIRST ':') and the ESSID is the 6th '*'-field, hex. For -m 5500 the hash
+    line is username::::response:challenge — it DOES contain ':', so the password is everything
+    after the LAST ':' and the username is the first field."""
     keys = []
     for line in block:
         line = line.strip()
         if ":" not in line:
+            continue
+        if mode == 5500:
+            hash_part, password = line.rsplit(":", 1)
+            parts = hash_part.split(":")
+            username = parts[0] if parts else ""
+            keys.append({"username": username, "password": password})
             continue
         hash_part, password = line.split(":", 1)
         essid = ""
@@ -1970,7 +2036,7 @@ def _scp_from_vm(ctx, remote_path, local_path, timeout=120):
         return False, str(exc)
 
 
-def _crack_status_script(jobdir, hashcat_bin="hashcat"):
+def _crack_status_script(jobdir, hashcat_bin="hashcat", mode=22000):
     jq = shlex.quote(jobdir)
     hc = shlex.quote(hashcat_bin)
     return (f'JOB={jq}\n'
@@ -1980,13 +2046,13 @@ def _crack_status_script(jobdir, hashcat_bin="hashcat"):
             f'if [ -n "$PG" ] && kill -0 "$PG" 2>/dev/null; then echo "ALIVE=yes"; else echo "ALIVE=no"; fi\n'
             f'H=$(cat "$JOB/hashpath" 2>/dev/null)\n'
             f'echo "SHOW:"\n'
-            f'[ -n "$H" ] && {hc} -m 22000 --potfile-path "$JOB/pot" "$H" --show 2>/dev/null | head -10\n'
+            f'[ -n "$H" ] && {hc} -m {mode} --potfile-path "$JOB/pot" "$H" --show 2>/dev/null | head -10\n'
             f'echo "ENDSHOW"\n'
             f'echo "LOGTAIL:"; tail -4 "$JOB/log" 2>/dev/null; echo "ENDLOG"\n')
 
 
-def _crack_read_status(ctx, jobdir, backend="vm", hashcat_bin="hashcat", timeout=30):
-    proc = _crack_exec(ctx, backend, _crack_status_script(jobdir, hashcat_bin), timeout)
+def _crack_read_status(ctx, jobdir, backend="vm", hashcat_bin="hashcat", timeout=30, mode=22000):
+    proc = _crack_exec(ctx, backend, _crack_status_script(jobdir, hashcat_bin, mode=mode), timeout)
     sout = proc.stdout or ""
     fields, show, grab_show = {}, [], False
     for line in sout.splitlines():
@@ -2001,7 +2067,7 @@ def _crack_read_status(ctx, jobdir, backend="vm", hashcat_bin="hashcat", timeout
         elif "=" in line and line.split("=", 1)[0] in ("STATE", "PHASE", "ALIVE"):
             k, v = line.split("=", 1)
             fields[k] = v.strip()
-    return fields, _parse_show(show), sout
+    return fields, _parse_show(show, mode=mode), sout
 
 
 def _crack_backend(args):
@@ -2075,11 +2141,12 @@ def _parse_hashrate(text):
     return _bench.parse_speed(text)
 
 
-def _crack_methods(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order):
+def _crack_methods(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order, mode=22000):
     """Benchmark the backend's WPA2 hashrate, then return each candidate method with its keyspace and
-    a predicted ETA = keyspace / rate (the model predicts time from benchmark ÷ keyspace)."""
+    a predicted ETA = keyspace / rate (the model predicts time from benchmark ÷ keyspace).
+    mode=5500 (mschapv2) benchmarks the MSCHAPv2 family and only offers wordlist-style phases."""
     wl_q, rule_q = _vm_token(wordlist), _vm_token(rule)
-    measured_rate = _backend_hashrate(ctx, backend, hashcat_bin, hc_opts)
+    measured_rate = _backend_hashrate(ctx, backend, hashcat_bin, hc_opts, mode=mode)
     script = (f'echo "WLN=$(wc -l < {wl_q} 2>/dev/null | tr -d \' \')"\n'
               f'echo "RULEN=$(wc -l < {rule_q} 2>/dev/null | tr -d \' \')"\n')
     proc = _crack_exec(ctx, backend, script, 30)
@@ -2090,7 +2157,10 @@ def _crack_methods(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, di
         return int(m.group(1)) if m else 0
     wl_lines, rule_count = _int("WLN"), _int("RULEN")
     seed_count = len(_essid_seed_words(essid))
-    tokens = order or _DEFAULT_PHASE_ORDER
+    if mode == 5500:
+        tokens = [t for t in (order or _MSCHAPV2_PHASES) if t in _MSCHAPV2_PHASES] or list(_MSCHAPV2_PHASES)
+    else:
+        tokens = order or _DEFAULT_PHASE_ORDER
     plan = _crack_plan("auto", wordlist, rule, "", digit_lengths, tokens, essid)
     methods = []
     for name, _spec in plan:
@@ -2098,10 +2168,12 @@ def _crack_methods(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, di
         eta = (ks / rate) if (ks and rate) else None
         methods.append({"method": name, "keyspace": ks,
                         "eta_seconds": None if eta is None else int(eta), "eta": _human_eta(eta)})
-    return {"backend": backend, "hashrate_hs": int(rate) if rate else None,
+    return {"backend": backend, "hash_family": "mschapv2" if mode == 5500 else "pka", "mode": mode,
+            "hashrate_hs": int(rate) if rate else None,
             "wordlist_lines": wl_lines or None, "rule_count": rule_count or None,
             "methods": methods, "auto": "runs the methods in order, stops at the first hit",
-            "custom": "pass attack='mask' with your own `mask`",
+            "custom": "pass attack='mask' with your own `mask`" if mode != 5500 else
+                      "mschapv2 families use wordlist/rules/essid_seed/combinator only (no mask phases)",
             "note": None if rate else "benchmark unavailable (hashcat not reachable on this backend?)"}
 
 
@@ -2127,7 +2199,7 @@ def _mask_escape(s):
     return (s or "").replace("?", "??")   # a literal '?' in a hashcat mask is '??'
 
 
-def _benchmark_identity(ctx, backend, hashcat_bin, hc_opts):
+def _benchmark_identity(ctx, backend, hashcat_bin, hc_opts, mode=22000):
     hc = shlex.quote(hashcat_bin)
     # All identity probes run on the selected backend, using its actual binary/options.
     probe = _crack_exec(ctx, backend,
@@ -2144,13 +2216,14 @@ def _benchmark_identity(ctx, backend, hashcat_bin, hc_opts):
         return None
     return {'backend': backend, 'instance': _ssh_target(ctx) if backend == 'vm' else os.uname().nodename,
                 'binary': lines[1], 'version': lines[2], 'devices': devices,
-                'options': hc_opts, 'benchmark_options': ['-b', '-m', '22000', '--runtime=120', '--quiet'], 'mode': 22000}
+                'options': hc_opts, 'benchmark_options': ['-b', '-m', str(mode), '--runtime=120', '--quiet'],
+                'mode': mode}
 
 
-def _backend_hashrate(ctx, backend, hashcat_bin, hc_opts, timeout=240):
+def _backend_hashrate(ctx, backend, hashcat_bin, hc_opts, timeout=240, mode=22000):
     """Measured-only cached speed for the selected backend; no backend fallback."""
     _benchmark_record.set(None)
-    identity = _benchmark_identity(ctx, backend, hashcat_bin, hc_opts)
+    identity = _benchmark_identity(ctx, backend, hashcat_bin, hc_opts, mode=mode)
     if not identity:
         return None
     cached = _bench.get(_state, identity)
@@ -2158,7 +2231,7 @@ def _backend_hashrate(ctx, backend, hashcat_bin, hc_opts, timeout=240):
         _benchmark_record.set({**cached, 'cache_hit': True})
         return cached['hashrate_hs']
     hc = shlex.quote(hashcat_bin)
-    proc = _crack_exec(ctx, backend, f'{hc} -b -m 22000 --runtime=120 --quiet {hc_opts}', min(timeout, 240))
+    proc = _crack_exec(ctx, backend, f'{hc} -b -m {mode} --runtime=120 --quiet {hc_opts}', min(timeout, 240))
     rate = _parse_hashrate(proc.stdout or '') if proc.returncode == 0 else None
     if rate:
         row = _bench.save(_state, identity, rate)
@@ -2241,18 +2314,35 @@ def _crack_input_digest(ctx, backend, capture):
     return digest[0].lower()
 
 
-def _verified_crack_input(ctx, backend, capture, is_local):
+def _mschapv2_digest(ctx, backend, capture):
+    """SHA-256 of a .5500 hash-line file. Each line must be exactly
+    username::::response(48 hex):challenge(16 hex) — the hashcat -m 5500 format.
+    `user::::resp:chal` splits into 6 ':'-fields: user, '', '', '', resp, chal."""
+    path = shlex.quote(capture)
+    sha = 'shasum -a 256' if backend == 'mac' else 'sha256sum'
+    validate = """LC_ALL=C awk -F':' '{ if (NF != 6) {bad=1; exit} r=$5; c=$6; if (length(r)!=48 || r !~ /^[0-9a-fA-F]+$/) {bad=1; exit}; if (length(c)!=16 || c !~ /^[0-9a-fA-F]+$/) {bad=1; exit} } END { if (!bad && NR > 0) exit 0; exit 1 }'"""
+    result = _crack_exec(ctx, backend,
+                         f"test ! -L {path} && test -s {path} && {validate} {path} && {sha} {path}", 30)
+    digest = (result.stdout or '').split()
+    if result.returncode or not digest or not re.fullmatch('[0-9a-fA-F]{64}', digest[0]):
+        raise ValueError('mschapv2 hash file is missing, empty or malformed; expected username::::response:challenge lines')
+    return digest[0].lower()
+
+
+def _verified_crack_input(ctx, backend, capture, is_local, hash_family='pka'):
     """Stage existing hash evidence before offering a plan; no capture or cracking."""
-    if not capture.endswith('.22000'):
-        raise ValueError('use verified capture_22000 from wifi_capture, not raw .cap/.pcapng; verify evidence before proposing a plan')
+    suffix = _HASH_FAMILY_FILE.get(hash_family, '.22000')
+    if not capture.endswith(suffix):
+        raise ValueError(f'use verified capture{suffix} evidence from wifi_capture/wifi_radius, not raw .cap/.pcapng; verify evidence before proposing a plan')
+    digest_fn = _mschapv2_digest if hash_family == 'mschapv2' else _crack_input_digest
     if backend == 'mac' and not is_local:
         import fcntl
         import tempfile
-        source_digest = _crack_input_digest(ctx, 'vm', capture)
+        source_digest = digest_fn(ctx, 'vm', capture)
         directory = _state.directory('evidence')
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(directory, 0o700)
-        staged = directory / (source_digest + '.22000')
+        staged = directory / (source_digest + suffix)
         lockfd = os.open(directory / (source_digest + '.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         temporary = None
         try:
@@ -2263,8 +2353,8 @@ def _verified_crack_input(ctx, backend, capture, is_local):
             if staged.is_symlink():
                 raise ValueError('Refusing symlink evidence destination')
             if staged.is_file():
-                if (_crack_input_digest(ctx, 'mac', str(staged)) != source_digest
-                        or _crack_input_digest(ctx, 'vm', capture) != source_digest):
+                if (digest_fn(ctx, 'mac', str(staged)) != source_digest
+                        or digest_fn(ctx, 'vm', capture) != source_digest):
                     raise ValueError('Staged hash digest mismatch; evidence was changed')
             else:
                 fd, temporary = tempfile.mkstemp(prefix='.transfer-', dir=directory)
@@ -2272,8 +2362,8 @@ def _verified_crack_input(ctx, backend, capture, is_local):
                 ok, reason = _scp_from_vm(ctx, capture, temporary)
                 if not ok:
                     raise ValueError('Hash transfer failed; check VM reachability and evidence path')
-                if (_crack_input_digest(ctx, 'mac', temporary) != source_digest
-                        or _crack_input_digest(ctx, 'vm', capture) != source_digest):
+                if (digest_fn(ctx, 'mac', temporary) != source_digest
+                        or digest_fn(ctx, 'vm', capture) != source_digest):
                     raise ValueError('Source/destination SHA256 mismatch; obtain stable capture evidence before advice')
                 os.chmod(temporary, 0o600)
                 os.replace(temporary, staged)
@@ -2285,7 +2375,7 @@ def _verified_crack_input(ctx, backend, capture, is_local):
                 Path(temporary).unlink(missing_ok=True)
             os.close(lockfd)
 
-    return capture, _crack_input_digest(ctx, backend, capture)
+    return capture, digest_fn(ctx, backend, capture)
 
 
 def wifi_crack(ctx, args, session_id="", **kwargs):
@@ -2298,6 +2388,13 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         backend = _crack_backend(args)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
+    try:
+        family = _hash_family(args)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    mode = _HASH_FAMILY_MODE[family]
+    suffix = _HASH_FAMILY_FILE[family]
+    digest_fn = _mschapv2_digest if family == "mschapv2" else _crack_input_digest
 
     # ---- turn clarifying answers (hints) into a narrowed attack + its predicted ETA ----
     if action == "advise":
@@ -2306,6 +2403,11 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
             remembered = _hints.load(_state, args['bssid']) if args.get('bssid') else {}
             effective = _hints.merged(remembered, args.get('hints') or {}, args.get('clear_hints', []))
             rec = _advise_from_hints(effective)
+            if family == "mschapv2" and rec.get("attack") == "mask":
+                return json.dumps({"error": "mschapv2 (hashcat -m 5500) has no mask phases; a remembered "
+                                            "length/charset does not narrow a dictionary attack. "
+                                            "Use the words hint for essid_seed/combinator, or phase_order "
+                                            "wordlist,rules,essid_seed,combinator"}, ensure_ascii=False)
             rec.update(remembered_hints=remembered, effective_hints=effective,
                        hint_diff=_hints.diff(remembered, effective),
                        hint_memory='Only previously confirmed facts are persisted; propose corrections with wifi_hints.')
@@ -2316,15 +2418,15 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
                 ok_vm, detail = _vm_reachable(ctx)
                 if not ok_vm:
                     return json.dumps({"error": f"Kali VM unreachable — {detail}"})
-            cap, evidence_digest = _verified_crack_input(ctx, backend, cap, bool(args.get('capture_is_local')))
-            if args.get('bssid'):
+            cap, evidence_digest = _verified_crack_input(ctx, backend, cap, bool(args.get('capture_is_local')), family)
+            if args.get('bssid') and family == 'pka':
                 mac = _hints.target(args['bssid']).replace(':', '')
                 check = _crack_exec(ctx, backend, "LC_ALL=C awk -F'[*]' 'NF && tolower($4) != " +
                                     '\"' + mac + '\"' + " {bad=1} END {exit bad}' " + shlex.quote(cap), 30)
                 if check.returncode:
                     raise ValueError('Hint BSSID does not match verified capture target')
             _benchmark_record.set(None)
-            rate = _backend_hashrate(ctx, backend, hashcat_bin, hc_opts)
+            rate = _backend_hashrate(ctx, backend, hashcat_bin, hc_opts, mode=mode)
             if not rate or rate <= 0:
                 return json.dumps({"error": "backend benchmark unavailable; no ready compute device/speed verified; do not start or install runtimes automatically",
                                    "backend": backend, "backend_ready": False})
@@ -2342,7 +2444,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
                                and rec["keyspace"] / rate > budget else "only the selected candidate plan; not proof of password strength")
             start = {k: args[k] for k in ("capture", "capture_is_local", "essid", "wordlist", "rule") if k in args}
             start.update(capture=cap, capture_is_local=(backend == 'mac'), capture_sha256=evidence_digest,
-                         initial_wait=max(0, min(int(args.get('initial_wait', 0)), 120)))
+                         initial_wait=max(0, min(int(args.get('initial_wait', 0)), 120)), hash_family=family)
             start.update({k: rec[k] for k in ("backend", "attack", "mask", "mask_charset", "phase_order", "words",
                                              "max_runtime", "phase_runtime") if k in rec})
             measurement = _benchmark_record.get()
@@ -2371,7 +2473,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
                 ok_vm, detail = _vm_reachable(ctx)
                 if not ok_vm:
                     return json.dumps({"error": f"Kali VM unreachable — {detail}"})
-            return _crack_methods_json(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order)
+            return _crack_methods_json(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order, mode=mode)
         except Exception as exc:
             return json.dumps({"error": str(exc)})
 
@@ -2391,7 +2493,7 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
             if row.get('session') != session_id or row.get('backend') != backend:
                 return json.dumps({'error': 'Crack ownership not verified', 'state': 'unknown'})
             return json.dumps(_observe_owned_job(ctx, row, session_id, cancel=True))
-        fields, keys, raw = _crack_read_status(ctx, jobdir, backend, hashcat_bin)
+        fields, keys, raw = _crack_read_status(ctx, jobdir, backend, hashcat_bin, mode=mode)
         return json.dumps({"run_id": run_id, "backend": backend, "state": fields.get("STATE") or "unknown",
                            "phase": fields.get("PHASE") or None, "alive": fields.get("ALIVE") == "yes",
                            "cracked": bool(keys), "keys": keys, "raw_tail": raw.strip()[-400:]},
@@ -2409,11 +2511,11 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
             words = [w for w in re.split(r"[,\n]+", words) if w.strip()]
         extra_words = _norm_words(words)
         capture_is_local = bool(args.get("capture_is_local", False))
-        if args.get('capture_sha256') and _crack_input_digest(ctx, backend, cap) != args['capture_sha256']:
+        if args.get('capture_sha256') and digest_fn(ctx, backend, cap) != args['capture_sha256']:
             raise ValueError('capture changed after advice; create and confirm a fresh plan before starting')
         hashcat_bin, hc_opts, wordlist, rule = _crack_backend_setup(ctx, backend, args)
         if args.get('benchmark_key'):
-            identity = _benchmark_identity(ctx, backend, hashcat_bin, hc_opts)
+            identity = _benchmark_identity(ctx, backend, hashcat_bin, hc_opts, mode=mode)
             if not identity or _bench.key(identity) != args['benchmark_key']:
                 raise ValueError('Backend/device/version/options changed after advice; confirm a fresh plan')
         # digit lengths: an explicit digit_len means just that length; otherwise auto tries 8-10.
@@ -2433,8 +2535,24 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         order = args.get("phase_order")
         if isinstance(order, str):
             order = [t.strip() for t in re.split(r"[,\s]+", order) if t.strip()]
+        if family == "mschapv2":
+            # MSCHAPv2 is wordlist/rules/combinator territory: masks and digit brute force do not
+            # apply to the 3xDES-over-NT-hash core, so they are rejected rather than silently run.
+            if attack == "mask":
+                return json.dumps({"error": "attack='mask' is WPA/WPA2-PSK only; mschapv2 uses "
+                                            "wordlist/rules/essid_seed/combinator (hash_family='pka' for masks)",
+                                   "run_id": run_id})
+            if order:
+                order = [t for t in order if t in _MSCHAPV2_PHASES]
+                if not order:
+                    return json.dumps({"error": "phase_order has no mschapv2 phases; use " +
+                                                ",".join(_MSCHAPV2_PHASES), "run_id": run_id})
+            elif attack == "auto":
+                # auto expands phase_order; without a default override it would include digit/mask
+                # phases that do not exist for 5500.
+                order = list(_MSCHAPV2_PHASES)
         if not cap:
-            return json.dumps({"error": "capture (path to a .cap or .22000) is required", "run_id": run_id})
+            return json.dumps({"error": f"capture (path to a .cap or {suffix}) is required", "run_id": run_id})
         if attack == "mask" and not mask:
             return json.dumps({"error": "attack='mask' needs a `mask`, e.g. '?d?d?d?d?d?d?d?d' (8 digits) or "
                                "'?u?l?l?l?l?l?d?d'. WPA2 brute-force is only feasible for short/patterned keys.",
@@ -2445,13 +2563,13 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
 
         jobdir = _crack_jobdir(run_id, backend)
         # Advice and start share the same verified immutable staging path.
-        cap, digest = _verified_crack_input(ctx, backend, cap, capture_is_local)
+        cap, digest = _verified_crack_input(ctx, backend, cap, capture_is_local, family)
         if args.get('capture_sha256') and digest != args['capture_sha256']:
             raise ValueError('capture changed after advice; confirm fresh advice')
 
         seed_words = (_essid_seed_words(essid) + extra_words) if any(n == "essid_seed" for n, _ in plan) else None
         launch = _crack_launch_script(jobdir, cap, max_runtime, phase_runtime, plan, seed_words,
-                                      hashcat_bin, hc_opts)
+                                      hashcat_bin, hc_opts, mode=mode, suffix=suffix)
         _progress.record(globals(), ctx, args, session_id, {'run_id': run_id, 'event': 'wifi_crack', 'backend': backend, 'state': 'launching'})
         proc = _crack_exec(ctx, backend, launch, 60)
         if "STARTED" not in (proc.stdout or ""):
@@ -2463,12 +2581,13 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         fields, keys, raw = {}, [], ""
         deadline = time.time() + initial_wait
         while True:
-            fields, keys, raw = _crack_read_status(ctx, jobdir, backend, hashcat_bin)
+            fields, keys, raw = _crack_read_status(ctx, jobdir, backend, hashcat_bin, mode=mode)
             if fields.get("STATE") in ("cracked", "done", "budget_exhausted", "canceled", "NOHASH") or time.time() >= deadline:
                 break
             time.sleep(min(5, max(1, initial_wait // 3)))
         state = fields.get("STATE") or "running"
         record = {"run_id": run_id, "session_id": session_id, "event": "wifi_crack", "capture": cap,
+                  "hash_family": family,
                   "attack": attack, "phases": [n for n, _ in plan], "wordlist": wordlist,
                   "max_runtime": max_runtime or "unlimited", "phase_runtime": phase_runtime or "none",
                   "backend": backend, "runs_on": _runs_on(ctx, "mac" if backend == "mac" else "vm"),
@@ -2476,7 +2595,9 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
                   "jobdir": jobdir, "state": state, "phase": fields.get("PHASE") or None,
                   "cracked": bool(keys), "keys": keys, "ts": time.time()}
         if state == "NOHASH":
-            record["error"] = f"No crackable hash from {cap} (no handshake/PMKID captured?)."
+            record["error"] = (f"No crackable hash line from {cap} (empty or malformed mschapv2 hash file)."
+                               if family == "mschapv2" else
+                               f"No crackable hash from {cap} (no handshake/PMKID captured?).")
         elif not keys and ("No devices found" in raw or "No backend" in raw):
             # hashcat has no compute device on this backend — it never actually ran. On a headless
             # Kali VM that means no OpenCL CPU runtime; install one (e.g. pocl-opencl-icd), or crack
@@ -2499,9 +2620,9 @@ def wifi_crack(ctx, args, session_id="", **kwargs):
         return json.dumps({"error": str(exc), "run_id": run_id})
 
 
-def _crack_methods_json(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order):
+def _crack_methods_json(ctx, backend, hashcat_bin, hc_opts, wordlist, rule, essid, digit_lengths, order, mode=22000):
     return json.dumps(_crack_methods(ctx, backend, hashcat_bin, hc_opts, wordlist, rule,
-                                     essid, digit_lengths, order), ensure_ascii=False)
+                                     essid, digit_lengths, order, mode=mode), ensure_ascii=False)
 
 
 # ---- wifi: geolocate an authorized BSSID (WiGLE) -------------------------------------------
@@ -2617,6 +2738,14 @@ def _registered_job(ctx, handler, args, session_id='', **kwargs):
 def register(ctx):
     ctx.register_tool(name='wifi_progress', toolset='aunda', schema=_progress.SCHEMA,
                       handler=lambda args, **kw: wifi_progress(ctx, args, **kw))
+    ctx.register_tool(name='wifi_preflight', toolset='aunda', schema=_report.SCHEMA_PREFLIGHT,
+                      handler=lambda args, **kw: wifi_preflight(ctx, args, **kw))
+    ctx.register_tool(name='wifi_report', toolset='aunda', schema=_report.SCHEMA_REPORT,
+                      handler=lambda args, **kw: wifi_report(ctx, args, **kw))
+    ctx.register_tool(name='wifi_prune', toolset='aunda', schema=_report.SCHEMA_PRUNE,
+                      handler=lambda args, **kw: wifi_prune(ctx, args, **kw))
+    ctx.register_tool(name='wifi_watch', toolset='aunda', schema=_watch.SCHEMA,
+                      handler=lambda args, **kw: wifi_watch(ctx, args, **kw))
     ctx.register_tool(name='wifi_hints', toolset='aunda', schema={'name': 'wifi_hints',
         'description': 'Read confirmed per-BSSID hints, or propose corrections/clearing for native confirmation. Never send a full password.',
         'parameters': {'type': 'object', 'properties': {
@@ -2628,6 +2757,8 @@ def register(ctx):
                       handler=lambda args, **kw: wifi_assess(ctx, args, **kw))
     ctx.register_tool(name="wifi_mitm", toolset="aunda", schema=_mitm.SCHEMA,
                       handler=lambda args, **kw: wifi_mitm(ctx, args, **kw))
+    ctx.register_tool(name="wifi_radius", toolset="aunda", schema=_radius.SCHEMA,
+                      handler=lambda args, **kw: wifi_radius(ctx, args, **kw))
     ctx.register_tool(
         name="aunda_vm_run", toolset="aunda",
         schema={"name": "aunda_vm_run",
@@ -2699,9 +2830,10 @@ def register(ctx):
     ctx.register_tool(
         name="wifi_crack", toolset="aunda",
         schema={"name": "wifi_crack",
-                "description": "Authorized WPA2-PSK offline testing only. First ask what the user remembers: total length, character types, literal prefix/suffix and relevant words; accept unknown answers. Call advise with those hints and the verified capture, show the returned plan_id/start_args, real benchmark/ETA and budget, then wait for the next user confirmation before start. Default backend mac; default total budget 1800 seconds. No benchmark means do not launch. No automatic deauth, backend switches, runtime installation, time extensions or unbounded brute force. status/cancel need run_id and backend, not capture. Only selected candidates are tested; not found is not proof of security.",
+                "description": "Authorized WPA2-PSK offline testing only (hash_family='pka', hashcat -m 22000); for MSCHAPv2 challenge/response captured by wifi_radius use hash_family='mschapv2' (hashcat -m 5500, wordlist/rules/combinator only). First ask what the user remembers: total length, character types, literal prefix/suffix and relevant words; accept unknown answers. Call advise with those hints and the verified capture, show the returned plan_id/start_args, real benchmark/ETA and budget, then wait for the next user confirmation before start. Default backend mac; default total budget 1800 seconds. No benchmark means do not launch. No automatic deauth, backend switches, runtime installation, time extensions or unbounded brute force. status/cancel need run_id and backend, not capture. Only selected candidates are tested; not found is not proof of security.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["start", "status", "cancel", "methods", "advise"], "default": "start", "description": "start a job | poll it | stop it | 'methods' = benchmark the backend and list each method with its predicted ETA | 'advise' = turn clarifying answers (`hints`) into a narrowed attack (mask/wordlist) + its ETA. BEST PRACTICE: ask the user what they know, call 'advise', confirm, then 'start' with what it returns"},
+                    "hash_family": {"type": "string", "enum": ["pka", "mschapv2"], "default": "pka", "description": "'pka' = WPA/WPA2-PSK handshake/PMKID evidence (.22000, hashcat -m 22000, all phases incl. masks); 'mschapv2' = MSCHAPv2 challenge/response hash lines from wifi_radius action='hashes' (.5500 file, hashcat -m 5500; wordlist/rules/essid_seed/combinator only — mask/digit phases are rejected)"},
                     "hints": {"type": "object", "description": "for action='advise' — what the user knows: {length | length_min,length_max; charset: subset of ['digit','lower','upper','symbol']; prefix; suffix; words: [context words]; is_phone_th; brand}. More hints => smaller keyspace/ETA", "properties": {
                         "length": {"type": "integer"}, "length_min": {"type": "integer"}, "length_max": {"type": "integer"},
                         "charset": {"type": "array", "items": {"type": "string", "enum": ["digit", "lower", "upper", "symbol"]}},
@@ -2710,7 +2842,7 @@ def register(ctx):
                         "is_phone_th": {"type": "boolean"}, "brand": {"type": "string"}}},
                     "backend": {"type": "string", "enum": ["vm", "mac"], "default": "mac", "description": "where to crack: 'vm' = Kali VM CPU if verified available; 'mac' = the Mac host GPU (default) via hashcat's Metal backend (far faster). Capture still happens in the VM; backend='mac' copies the capture out of the VM and cracks it locally. Ask the user which they want"},
                     "run_id": {"type": "string", "description": "the id from action='start' (required for status/cancel)"},
-                    "capture": {"type": "string", "description": "path to the .cap or .22000 (from wifi_capture); a VM path for backend='vm' (and for 'mac', copied out of the VM unless capture_is_local). Required for start"},
+                    "capture": {"type": "string", "description": "hash_family='pka': path to the .cap or .22000 (from wifi_capture); hash_family='mschapv2': path to the .5500 hash-line file (from wifi_radius action='hashes'). A VM path for backend='vm' (and for 'mac', copied out of the VM unless capture_is_local). Required for start"},
                     "capture_is_local": {"type": "boolean", "default": False, "description": "backend='mac' only: the capture path is already on the Mac, so do not copy it from the VM"},
                     "bssid": {"type": "string", "description": "Exact target for confirmed hint memory"},
                     "clear_hints": {"type": "array", "items": {"type": "string"}},

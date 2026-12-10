@@ -171,6 +171,18 @@ def scan_options(session, run_id):
         return list(row[2]) if row and row[0] == session and row[1] >= time.monotonic() else []
 
 
+def recent(session):
+    """Read-only view of this session's live scan cache: [(run_id, ttl_seconds, options)]."""
+    with _lock:
+        now = time.monotonic()
+        out = []
+        for run_id, row in _scans.items():
+            if row[0] != session or row[1] < now:
+                continue
+            out.append((run_id, row[1] - now, list(row[2])))
+        return out
+
+
 def action_grant(session, tool, args):
     import json
     with _lock:

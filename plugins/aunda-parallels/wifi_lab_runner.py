@@ -22,6 +22,18 @@ from pathlib import Path
 ROOT = Path('/run/aunda-wifi-lab')
 MAX_SECONDS = 600
 
+# 2.4 GHz: hostapd hw_mode=g channels. 5 GHz: UNII-1/2/2e/3; DFS channels are
+# additionally rejected at preflight when the driver reports radar detection.
+CHANNELS_2G = frozenset(range(1, 15))
+CHANNELS_5G = frozenset({36, 40, 44, 48, 52, 56, 60, 64,
+                         100, 104, 108, 112, 116, 120, 124, 128,
+                         132, 136, 140, 144, 149, 153, 157, 161, 165})
+# hostapd sae_password line: password[|mac=<MAC>][|id=<identifier>]. '|' and '#'
+# end/alter hostapd config values, so the lab file forbids them in password/id.
+_SAE_ROW = re.compile(r'([^|#\x00-\x1f\x7f]{1,64})'
+                      r'(?:\|mac=([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}))?'
+                      r'(?:\|id=([^|#\x00-\x1f\x7f]{1,64}))?\Z')
+
 
 def operator_uid():
     return int(os.environ.get('SUDO_UID', os.getuid()))
@@ -49,20 +61,38 @@ def validate(config):
     if not isinstance(clients, list) or not 1 <= len(clients) <= 16 or not all(valid_mac(x) for x in clients):
         raise ValueError('Give 1–16 authorized test-client MAC addresses')
     c['clients'] = sorted(set(x.lower() for x in clients))
-    for key, low, high in (('channel', 1, 11), ('duration', 15, MAX_SECONDS)):
-        if type(c.get(key)) is not int or not low <= c[key] <= high:
-            raise ValueError(f'{key} must be {low}–{high}')
+    channel = c.get('channel')
+    if type(channel) is not int or channel not in CHANNELS_2G | CHANNELS_5G:
+        raise ValueError('channel must be 1–14 (2.4 GHz) or a 5 GHz channel 36–165')
+    c['band'] = '2.4 GHz' if channel in CHANNELS_2G else '5 GHz'
+    if type(c.get('duration')) is not int or not 15 <= c['duration'] <= MAX_SECONDS:
+        raise ValueError(f'duration must be 15–{MAX_SECONDS}')
     if type(c.get('internet_access')) is not bool:
         raise ValueError('internet_access must be boolean')
-    if c.get('security') not in ('open', 'wpa2'):
-        raise ValueError('security must be open | wpa2')
-    if c['security'] == 'wpa2':
+    downgrade = c.get('downgrade_test', False)
+    if type(downgrade) is not bool:
+        raise ValueError('downgrade_test must be boolean')
+    c['downgrade_test'] = downgrade
+    if downgrade and (c['mode'] != 'evil_twin' or c.get('security') not in ('wpa2', 'open')):
+        raise ValueError('downgrade_test requires evil_twin mode with wpa2/open target security; a WPA3 twin is not a downgrade')
+    if c.get('security') not in ('open', 'wpa2', 'sae'):
+        raise ValueError('security must be open | wpa2 | sae')
+    if c['security'] in ('wpa2', 'sae'):
         keyfile = c.get('psk_file', '')
         if not isinstance(keyfile, str) or not keyfile.startswith('/') or '\n' in keyfile or '\r' in keyfile:
             raise ValueError('Configure an absolute mitm_psk_file in the VM; never send its contents in chat')
     if 'run_id' in c and not re.fullmatch('[0-9a-f]{12}', c['run_id']):
         raise ValueError('Invalid run_id')
     return c
+
+
+def channel_frequency(channel, band):
+    """Center MHz of a validated lab channel, for matching against iw phy caps."""
+    if band == '2.4 GHz' and channel in CHANNELS_2G:
+        return 2484 if channel == 14 else 2407 + channel * 5
+    if band == '5 GHz' and channel in CHANNELS_5G:
+        return 5000 + channel * 5
+    return None
 
 
 def command(argv, *, check=True, input=None, timeout=12):
@@ -144,8 +174,36 @@ def lock_phy(phy):
     return fd
 
 
+def _sae_rows(path, clients):
+    """Parse a SAE password file: one <password>[|mac=<MAC>][|id=<identifier>] per
+    line (hostapd sae_password encoding). A line without a MAC — or with the
+    wildcard ff:ff:ff:ff:ff:ff — is the default password for any client."""
+    rows = []
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        match = _SAE_ROW.fullmatch(line)
+        if not match:
+            raise ValueError('Invalid SAE password line: use password[|mac=<MAC>][|id=<identifier>]')
+        password, mac, identifier = match.group(1), match.group(2), match.group(3)
+        if mac:
+            mac = mac.lower()
+            if mac != 'ff:ff:ff:ff:ff:ff' and mac not in clients:
+                raise ValueError('SAE password file may only reference the selected test clients')
+        rows.append((password, mac, identifier))
+    if not rows:
+        raise ValueError('Configured SAE password file is empty')
+    if not any(mac in (None, 'ff:ff:ff:ff:ff:ff') for _pw, mac, _id in rows):
+        covered = {mac for _pw, mac, _id in rows if mac}
+        if not set(clients) <= covered:
+            raise ValueError('SAE password file does not cover every selected test client')
+    return rows
+
+
 def check_psk(config):
-    if config['security'] != 'wpa2':
+    security = config['security']
+    if security == 'open':
         return
     path = Path(config['psk_file'])
     if path.is_symlink():
@@ -153,6 +211,10 @@ def check_psk(config):
     info = path.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, operator_uid()) or info.st_mode & 0o077:
         raise ValueError('PSK file must be owned by the operator/root and mode 600')
+    if security == 'sae':
+        # Validate structure without returning the secret.
+        _sae_rows(path, config['clients'])
+        return
     # Validate without returning the secret. hostapd PSK file: MAC + passphrase/64 hex.
     rows = [x for x in path.read_text().splitlines() if x and not x.startswith('#')]
     allowed = set(config['clients']) | {'00:00:00:00:00:00'}
@@ -179,6 +241,11 @@ def preflight(config):
     missing = [x for x in required if not shutil.which(x)]
     if missing:
         return {'ready': False, 'missing_dependencies': missing}
+    if c['security'] == 'sae':
+        version = command(['hostapd', '-v'], check=False).stdout
+        found = re.search(r'v?(\d+)\.(\d+)', version)
+        if not found or (int(found.group(1)), int(found.group(2))) < (2, 7):
+            raise ValueError('WPA3-SAE lab needs hostapd >= 2.7; found: ' + version.strip()[:40])
     phy = phy_for(c['iface'])
     info = command(['iw', 'dev', c['iface'], 'info']).stdout
     if not re.search(r'\btype managed\b', info):
@@ -197,7 +264,7 @@ def preflight(config):
     caps = command(['iw', 'phy', phy, 'info']).stdout
     if not re.search(r'^\s+\* AP\s*$', caps, re.M):
         raise ValueError('Adapter/driver does not advertise AP mode')
-    frequency = 2407 + c['channel'] * 5
+    frequency = channel_frequency(c['channel'], c['band'])
     channel = re.search(rf'^.*\b{frequency} MHz.*$', caps, re.M)
     if not channel or any(x in channel[0].lower() for x in ('disabled', 'no ir', 'radar')):
         raise ValueError('Selected channel is unavailable for AP transmission')
@@ -216,11 +283,29 @@ def preflight(config):
 
 
 def hostapd_config(c, path):
+    band = c.get('band') or ('2.4 GHz' if c['channel'] <= 14 else '5 GHz')
     lines = [f"interface={c['iface']}", 'driver=nl80211',
-             'ssid2=' + c['ssid'].encode().hex(), 'hw_mode=g', f"channel={c['channel']}",
+             'ssid2=' + c['ssid'].encode().hex(),
+             'hw_mode=' + ('g' if band == '2.4 GHz' else 'a'), f"channel={c['channel']}",
              'auth_algs=1', 'macaddr_acl=1', f'accept_mac_file={path}/clients',
              'ap_isolate=1', f"max_num_sta={len(c['clients'])}", 'ctrl_interface=' + str(path / 'ctrl')]
-    if c['security'] == 'wpa2':
+    if c['security'] == 'sae':
+        # WPA3-Personal: SAE key management + mandatory PMF. hostapd 2.7–2.11 has
+        # no sae_password_file directive, so entries are inlined below; hostapd.conf
+        # stays mode 0600 in the 0700 job directory on tmpfs (/run) and is never
+        # returned by status/cancel/recover. Passwords come only from the
+        # operator's mode-600 mitm_psk_file, never from chat or plan arguments.
+        lines += ['wpa=2', 'wpa_key_mgmt=SAE', 'rsn_pairwise=CCMP', 'ieee80211w=2',
+                  'sae_pwe=0', 'sae_groups=19', 'sae_require_mfp=0', 'sae_confirm_immediate=0',
+                  'sae_sync=5', 'sae_anti_clogging_threshold=5']
+        for password, mac, identifier in _sae_rows(c['psk_file'], c['clients']):
+            entry = 'sae_password=' + password
+            if mac:
+                entry += '|mac=' + mac
+            if identifier:
+                entry += '|id=' + identifier
+            lines.append(entry)
+    elif c['security'] == 'wpa2':
         lines += ['wpa=2', 'wpa_key_mgmt=WPA-PSK', 'rsn_pairwise=CCMP',
                   f"wpa_psk_file={c['psk_file']}", 'ieee80211w=1']
     else:

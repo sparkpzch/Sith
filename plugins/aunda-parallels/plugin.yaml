@@ -1,5 +1,5 @@
 name: aunda-parallels
-version: 0.2.0
+version: 0.4.0
 description: Run any Kali command inside a Parallels Kali VM over SSH (the VM-only backend that replaces Docker), with scope enforcement, per-command approval (shared with aunda_autoapprove), and the same audit log.
 provides_tools:
   - aunda_vm_run
@@ -15,6 +15,11 @@ provides_tools:
   - wifi_assess
   - wifi_hints
   - wifi_progress
+  - wifi_preflight
+  - wifi_report
+  - wifi_prune
+  - wifi_watch
+  - wifi_radius
 config_schema:
   vm:
     type: str
@@ -43,7 +48,15 @@ config_schema:
   mitm_psk_file:
     type: str
     default: ""
-    description: Absolute path IN THE VM to a mode-600 hostapd PSK file owned by the operator/root. WPA2 lab AP reads it locally; never provide the key in chat. No password is included in plans or logs. Open lab security requires an explicit plan choice.
+    description: Absolute path IN THE VM to a mode-600 key file owned by the operator/root, read locally by the lab runner; never provide keys in chat. WPA2 (security=wpa2) lines are "<MAC> <passphrase-or-64hex>" (MAC 00:00:00:00:00:00 = group key). WPA3-SAE (security=sae) lines are "password[|mac=<MAC>][|id=<identifier>]" (no mac = default for any client; '|'/'#' not allowed inside password/identifier). No password appears in plans, logs or reports. Open/sae lab security each require an explicit plan choice.
+  radius_iface:
+    type: str
+    default: ""
+    description: Dedicated disconnected AP-capable interface in the VM for wifi_radius (rogue RADIUS). Empty uses wifi_iface; a PHY lock prevents concurrent scan/capture/lab/radius use. The reference AP is never modified.
+  radius_eap_user_file:
+    type: str
+    default: ""
+    description: Absolute path IN THE VM to a mode-600 eap_user file (hostapd-wpe format) owned by the operator/root, copied into the job dir by the radius runner; never provide identities or passwords in chat. Needs a wildcard "*" identity or a phase-2 entry (e.g. "t-md5" MD5 "password" [2]) for tunneled MSCHAPv2. See the hostapd-wpe sample eap_user file for the exact syntax.
   artifacts_dir:
     type: str
     default: ""

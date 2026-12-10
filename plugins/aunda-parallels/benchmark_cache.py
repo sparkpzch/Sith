@@ -12,7 +12,7 @@ MAX_RECORDS = 32
 def key(identity):
     required = ('backend', 'instance', 'devices', 'version', 'binary', 'options', 'mode')
     if (not isinstance(identity, dict) or any(k not in identity for k in required)
-            or identity['backend'] not in ('mac', 'vm') or identity['mode'] != 22000
+            or identity['backend'] not in ('mac', 'vm') or identity['mode'] not in (22000, 5500)
             or any(not identity[k] or str(identity[k]).lower() == 'unknown'
                    for k in ('instance', 'devices', 'version', 'binary'))):
         raise ValueError('Incomplete benchmark identity')

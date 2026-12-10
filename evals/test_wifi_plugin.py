@@ -200,7 +200,8 @@ class CrackPlan(unittest.TestCase):
         self.assertIn("--runtime $RT", s)                     # honours the (optional) budget
         self.assertIn('echo cracked > "$JOB/state"', s)       # first hit stops the plan
         self.assertIn('> "$SEED"', s)                         # essid_seed wordlist is written
-        self.assertIn("-m 22000", s)
+        self.assertIn("MODE=22000", s)                        # hash family is a driver variable ...
+        self.assertIn('"$HC" -m "$MODE"', s)                  # ... so -m 5500 reuses the same driver
 
     def test_wordlist_tilde_expands_in_vm(self):
         # a leading ~/ must become $HOME/ in-VM, not a frozen literal, yet still be injection-safe
@@ -240,7 +241,8 @@ class CrackBackend(unittest.TestCase):
                                     None, "/opt/homebrew/bin/hashcat", "--backend-ignore-metal")
         self.assertIn('HC=/opt/homebrew/bin/hashcat', s)
         self.assertIn('--backend-ignore-metal', s)
-        self.assertIn('"$HC" -m 22000', s)
+        self.assertIn('"$HC" -m "$MODE"', s)
+        self.assertIn('MODE=22000', s)
         self.assertIn("command -v setsid", s)              # macOS has no setsid -> fallback branch
 
     def test_hashrate_parser_sums_units(self):

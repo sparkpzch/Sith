@@ -7,7 +7,7 @@ from pathlib import Path
 
 SCHEMA = {
     'name': 'wifi_assess',
-    'description': 'Read the latest saved Wi-Fi capture (across local sessions), or an exact run_id/BSSID. Diagnose capture failures and explain PMKID, handshake, WPS, controlled lab and router configuration paths. No scans, network requests, cracking or active tests. Supplied security/WPS values are operator reports, not measured findings.',
+    'description': 'Read the latest saved Wi-Fi capture (across local sessions), or an exact run_id/BSSID. Diagnose capture failures and explain PMKID, handshake, WPS, controlled lab, router configuration and readiness/reporting paths. No scans, network requests, cracking or active tests. Supplied security/WPS values are operator reports, not measured findings.',
     'parameters': {'type': 'object', 'properties': {
         'run_id': {'type': 'string'}, 'bssid': {'type': 'string'},
         'security': {'type': 'string', 'enum': ['unknown', 'wpa2_psk', 'sae_only', 'enterprise', 'mixed']},
@@ -99,9 +99,15 @@ def assess(base, args):
             'wps': {'availability': 'not_applicable' if wps == 'disabled' else 'stop_locked' if wps == 'locked' else 'configuration_review',
                     'next_step': 'Verify WPS enablement, model and firmware locally. Enabled WPS alone is not proof of Pixie-Dust susceptibility. Respect lockout; no PIN attempts or lockout bypass are started.'},
             'lab': {'availability': 'separate_controlled_test',
-                    'next_step': 'Use wifi_mitm plan for owned test clients to assess association behavior. Existing implementation records association/counters; credential portals and TLS decryption are not implemented.'},
+                    'next_step': 'Use wifi_mitm plan for owned test clients to assess association behavior: 2.4/5 GHz channels, open|wpa2|sae (WPA3-Personal) security, and downgrade_test (re-broadcast a reference SSID with weaker security to observe client downgrade behavior). Records association/counters; credential portals and TLS decryption are not implemented.'},
+            'watch': {'availability': 'wifi_watch',
+                      'next_step': 'wifi_watch passively merges the live scan cache and saved capture artifacts to flag duplicate-ESSID/evil-twin candidates, suspicious BSSIDs and recorded deauth bursts. Read-only, no TX; active confirmation is a separate wifi_mitm plan with its own scope check and approval.'},
             'router': {'availability': 'owner_admin_review',
                        'next_step': 'Use the supported admin/recovery interface; inventory exact model/firmware and vendor advisories, review WAN management, WPS, UPnP, SNMP and TR-069 exposure. Service presence alone is not a vulnerability. No login guesses, exploitation or configuration export is performed.'},
+            'readiness': {'availability': 'wifi_preflight',
+                          'next_step': 'Before a pass, wifi_preflight(depth=local|full) checks scope authorization, private state dirs, Mac hashcat/wordlist/rule and (full only) a read-only SSH VM probe (interface, capture tools, sudo, disk). Read-only: results never grant scope and start no job.'},
+            'reporting': {'availability': 'wifi_report / wifi_prune',
+                          'next_step': 'wifi_report builds a markdown/JSON engagement report from saved local evidence (operator findings verbatim and labeled; measured and reported facts never mixed). wifi_prune inventories age-expired local evidence; real deletion needs an exact confirmed plan. wifi-scope, keys, audit trail, hints, reports and non-terminal jobs are never pruned.'},
         },
     }
 

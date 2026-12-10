@@ -493,7 +493,12 @@ scope, การยืนยัน deauth และงบเวลาของ�
 - `wifi_mitm` มี `plan → start → status/cancel` และ `recover` เมื่อโปรเซสหยุดผิดปกติ
   แผนผูก session/พารามิเตอร์ มีอายุ 15 นาที ใช้เริ่มได้ครั้งเดียว และขออนุมัติครั้งเดียวต่อแผน
 - โหมด `lab_ap` ตั้ง AP ทดสอบ; `evil_twin` ใช้ SSID ที่ระบุ ต้องเลือก BSSID อ้างอิงที่อยู่ใน scope
-  และ MAC ของ client ทดสอบ 1–16 เครื่อง รองรับ 2.4 GHz ช่อง 1–11, WPA2 หรือ open ที่เลือกชัดเจน
+  และ MAC ของ client ทดสอบ 1–16 เครื่อง รองรับ 2.4 GHz ช่อง 1–14 และ 5 GHz ช่อง 36–165
+  (UNII; DFS ช่อง 52–144 ถูกปฏิเสธที่ preflight เมื่อ driver รายงาน radar — แนะนำ 36–48 หรือ 149–165)
+  ความปลอดภัย `open` / `wpa2` / `sae` (WPA3-Personal: SAE + PMF บังคับ, hostapd ≥ 2.7 ตรวจที่ preflight)
+- `downgrade_test=true` (evil_twin เท่านั้น, `wpa2`/`open`) ปล่อย SSID อ้างอิงซ้ำด้วย security ที่อ่อนกว่า
+   เพื่อดูว่า client ทดสอบที่ยอมรับ downgrade จะ connect หรือไม่ — WPA3-only client ที่ connect ไม่ได้
+   คือผล ผ่าน (pass signal) ที่ Expected ไม่ใช่ error การสังเกต association/counter เท่านั้น ไม่มี deauth
 - ค่าเริ่มต้นเป็น WPA2 และ AP แยกเครือข่าย ไม่มี Internet relay หากเลือก `internet_access=true`
   จะใช้ slirp4netns ส่งต่อ public IPv4; ไม่เปิดทางไป private IPv4 และปิด IPv6 ภายในงาน
   Namespace ของงานแยก route/firewall ออกจาก VM หลัก และไม่เปลี่ยนเส้นทาง SSH
@@ -506,14 +511,81 @@ scope, การยืนยัน deauth และงบเวลาของ�
 
 ตั้ง `AUNDA_MITM_IFACE` ใน `config/aunda.env` หากใช้อะแดปเตอร์แยก สำหรับ WPA2 ให้ตั้ง
 `AUNDA_MITM_PSK_FILE` เป็น path ใน VM ของไฟล์ hostapd PSK ที่มีอยู่แล้ว (เจ้าของเป็น operator/root,
-permission 600, รูปแบบ `MAC key` ต่อบรรทัด; group key ใช้ MAC ศูนย์ทั้งหมด) แล้วรัน setup
-เก็บรหัสจริงไว้ในไฟล์นั้น ไม่ใส่ในแชตหรือ repo ค่า config ที่ตั้งผ่าน Hermes โดยตรงคือ
+permission 600, รูปแบบ `MAC key` ต่อบรรทัด; group key ใช้ MAC ศูนย์ทั้งหมด) สำหรับ WPA3-SAE
+(`security='sae'`) ไฟล์เดียวกันใช้รูปแบบ hostapd `sae_password`: `password[|mac=<MAC>][|id=<identifier>]`
+ต่อบรรทัด (ไม่มี `mac=` = รหัส default ให้ทุก client ที่ระบุ; ห้ามมี `|`/`#` ใน password/identifier)
+แล้วรัน setup เก็บรหัสจริงไว้ในไฟล์นั้น ไม่ใส่ในแชตหรือ repo ค่า config ที่ตั้งผ่าน Hermes โดยตรงคือ
 `plugins.entries.aunda-parallels.settings.mitm_iface` และ `mitm_psk_file`
 
 งบเริ่มต้น 120 วินาที สูงสุด 600 วินาที โปรเซสใน VM ดูแลเวลาเองแม้ SSH หลุด การยกเลิกเป็นคำขอหยุด
 ต้องตรวจ `cleanup=ok` ก่อนรายงานว่าคืนค่าแล้ว หาก process ถูก kill/unplug จนคืนค่าไม่ได้ให้ใช้ `recover`
 ไฟล์สถานะ/log อยู่ใน `/run/aunda-wifi-lab/<run_id>` (root เท่านั้น; หายเมื่อ VM reboot)
 รายงานบน Mac อยู่ใน artifact/audit ตามเดิม การทดสอบ offline ไม่ใช่หลักฐานว่า hardware/RF ใช้งานจริงผ่านแล้ว
+
+### Passive watch และ heuristics ตรวจจับ rogue AP
+
+- `wifi_watch(action='status'|'run', bssid=..., essid=..., window_minutes=..., max_runs=...)`
+  รวมข้อมูลแบบ read-only จากสองแหล่ง: scan cache ของ session (TTL ≤ 120 วินาที) และ
+  artifact ที่บันทึกจาก `wifi_capture` (JSON กรองด้วย `event`/`session_id`/ช่วงเวลา)
+- `run` สรุปต่อ BSSID: duplicate ESSID คนละ BSSID/channel (rogue/evil-twin candidate),
+  BSSID ที่ set locally-administered bit (IEEE 802 — marker ของ soft/fake-AP),
+  deauth burst (≥3 runs ใน 60 วินาที จาก record ที่บันทึกไว้) และ probe SSIDs
+- `status` เป็น summary ที่ไม่ทำงานอะไร; ทั้งสอง action ไม่ส่ง frame ไม่ตั้ง AP และไม่ deauth
+- การยืนยัน candidate แบบ active ต้องผ่าน `wifi_mitm` แยก (evil_twin/deauth) พร้อม scope check,
+  human confirmation และงบของตัวเอง
+- ผลเป็น heuristic บนข้อมูลที่บันทึกไว้ ไม่ใช่หลักฐานการโจมตี: duplicate ESSID อาจเป็น
+  multi-AP จริง และ LAA BSSID อาจเป็น randomized MAC ของ client
+
+### Rogue RADIUS (hostapd-wpe) และ MSCHAPv2 สำหรับ WPA2-Enterprise
+
+- `wifi_radius(action='plan'|'start'|'status'|'cancel'|'recover'|'hashes')` — gate เดียวกับ
+  `wifi_mitm`: `plan` ทำ VM preflight แบบอ่านอย่างเดียวแล้วคืนแผนที่ไม่เปลี่ยน (ผูก session,
+  อายุ 15 นาที, ใช้ครั้งเดียว) `start` รับเฉพาะ `plan_id` นั้นและขออนุมัติครั้งเดียวต่อแผนทั้งแผน
+- อะแดปเตอร์แยก (`radius_iface`, fallback `wifi_iface`) กลายเป็น rogue WPA2-Enterprise AP
+  (WPA-EAP, PEAP/TTLS/MSCHAPv2) ภายใต้ PHY lock เดียวกับ scan/capture/lab — AP อ้างอิงไม่เคยถูกแก้
+  รองรับ 2.4 GHz ช่อง 1–14 และ 5 GHz ช่อง 36–165 (DFS ถูกปฏิเสธที่ preflight) งบ 15–600 วินาที
+  (เริ่มต้น 120)
+- `radius_eap_user_file` (config ใน VM, mode 600, เจ้าของ operator/root) ถูก copy เข้า job dir
+  ไม่มี identity/password จากแชต; ต้องมี wildcard `*` หรือ phase-2 entry
+  (เช่น `"t-md5" MD5 "password" [2]`) มิฉะนั้น tunneled MSCHAPv2 phase-2 จะไม่ match
+- `hashes` อ่านหาง bounded (256 KB) ของ hostapd-wpe.log ใน job แล้วแปลง MSCHAPv2
+  challenge/response เป็นบรรทัด hashcat `-m 5500` (`username::::response:challenge` —
+  6 colon-field ตามที่ hashcat 8.x parse: user/domain/srvchall/response 48 hex/challenge 16 hex)
+  พร้อมนับ plaintext จาก block `eap-ttls/pap` (รายงานแยก เท่านั้น ไม่ hash)
+- crack ผ่าน `wifi_crack(action='start', hash_family='mschapv2', capture=<ไฟล์ .5500>)`:
+  มีแค่ wordlist/rules/essid_seed/combinator — mask/digit phase ใช้กับแกน MSCHAPv2 (3DES
+  เหนือ NT hash) ไม่ได้และถูกปฏิเสธ ไม่ใช่รันเงียบ ๆ
+- `status`/`cancel`/`recover` ใช้ `run_id` เท่านั้น การคืนค่า radio ไม่ต้องขออนุมัติเพิ่ม;
+  ตรวจ `cleanup='ok'` ก่อนรายงานว่าคืนอะแดปเตอร์แล้ว
+- ไม่มี credential portal, ไม่ impersonate DNS, ไม่ bypass TLS, ไม่ auto-deauth และไม่มี
+  auto-escalation; WPA3-Enterprise (EAP-pwd) ที่ connect ไม่ได้เป็นผล config-review เท่านั้น
+  — ไม่มีเส้นทาง crack offline ของ EAP-pwd อย่าสัญญาว่าจะ crack
+- identity และ challenge/response ที่ log ไว้เป็น sensitive artifact: เก็บออกจาก report/upload
+  และตกลง retention เดียวกับรหัสผ่านที่ recover ได้
+- ความพร้อมใน Kali VM: `hostapd-wpe` (wpe-ng) + ใบรับรอง ca/server/key/dh, `ip`, `iw`, `sysctl`
+  และ noninteractive sudo สำหรับตัวรัน Python ระบบตรวจและรายงานสิ่งที่ขาด ไม่แก้ sudoers
+  ตั้ง `AUNDA_RADIUS_IFACE` / `AUNDA_RADIUS_EAP_USER_FILE` ใน `config/aunda.env` หรือค่า config
+  ผ่าน Hermes โดยตรงคือ `plugins.entries.aunda-parallels.settings.radius_iface` และ
+  `radius_eap_user_file` ไฟล์สถานะ/log อยู่ใน `/run/aunda-wifi-radius/<run_id>`
+  (root เท่านั้น; หายเมื่อ VM reboot)
+
+### Readiness preflight, engagement report และการตัด evidence ที่หมดอายุ
+
+- `wifi_preflight(depth='local'|'full')` ตรวจความพร้อมแบบ read-only: scope allowlist, การได้รับ
+  สิทธิ์ของ target, external-data mode, state directoryส่วนตัว, hashcat/wordlist/rule บน Mac และ
+  (full เท่านั้น) probe VM ผ่าน SSH แบบอ่านอย่างเดียว (interface, เครื่องมือ capture, sudo, ดิสก์)
+  ไม่เริ่มงาน ไม่เปลี่ยนสถานะ radio และไม่ grant scope ให้เครื่องมือใด ๆ
+- `wifi_report` สร้าง engagement report (markdown/json) จาก evidence ที่บันทึกไว้ในเครื่อง
+  (artifact records, job lines, capture metadata, audit counts) แล้วเซฟสำเนาไว้ที่
+  `~/.aunda/reports` findings ที่ operator ส่งมาเก็บ verbatim และแยก nhãn operator_reported
+  ไม่ปนค่าที่วัดเองกับรายงาน ไม่รวม raw logs/keys/hashes/passwords
+- `wifi_prune` แสดงรายการ evidence ท้องถิ่นที่หมดอายุ (capture metadata, artifact records, job
+  lines, staged evidence, crack directory บน Mac) `status`/`dry_run` เป็น read-only; การลบจริง
+  ต้องใช้แผน
+  ที่ confirm ผ่าน native menu แบบตรงตัว และลบเฉพาะ record ที่หมดอายุซึ่งไม่ถูกป้องกันโดย
+  job ที่ยังไม่จบหรือมี cancel-requested
+- prune ไม่แตะ wifi-scope, keys, vm-ip, radio locks, hints, reports, audit.jsonl และ /tmp capture
+  ใน VM เลย
 
 ## การรวม Jedi เข้า Sith (2026-11-02)
 

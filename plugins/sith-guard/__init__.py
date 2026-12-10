@@ -792,7 +792,9 @@ _WIFI_AUDIT = re.compile(r"(?:hack|audit|test|recover|กู้รหัส|ท�
 def _wifi_request(text):
     return bool(_WIFI_AUDIT.search(text) and not re.search(r"อธิบาย|explain|workflow|how.*work|แก้.*เมนู|ปรับ.*เมนู", text, re.I))
 _WIFI_FIELDS = ("initial_wait", "benchmark_key", "capture", "capture_is_local", "capture_sha256", "backend", "attack", "mask", "mask_charset", "phase_order",
-                "words", "wordlist", "rule", "essid", "digit_len", "max_runtime", "phase_runtime")
+                "words", "wordlist", "rule", "essid", "digit_len", "max_runtime", "phase_runtime",
+                # Phase 1: report/prune/preflight + mschapv2 hash family.
+                "format", "title", "findings", "include_handshake", "older_than", "dry_run", "hash_family")
 
 
 def _wifi_params(args):
@@ -804,8 +806,22 @@ def _wifi_params(args):
         if isinstance(value, str):
             value = [w.strip() for w in value.split(",") if w.strip()]
         out[key] = value or []
-    for key in ("capture", "capture_sha256", "mask", "mask_charset", "wordlist", "rule", "essid"):
+    for key in ("capture", "capture_sha256", "mask", "mask_charset", "wordlist", "rule", "essid",
+                "format", "title", "hash_family"):
         out[key] = out[key] or ""
+    # Phase 1 report/prune flags normalize to booleans; unknown values fail closed as False.
+    for key in ("include_handshake", "dry_run"):
+        out[key] = bool(out.get(key)) if isinstance(out.get(key), bool) else out.get(key) in ("true", "1", "yes")
+    for key in ("findings",):
+        value = out.get(key)
+        if isinstance(value, str):
+            value = [w.strip() for w in value.split(",") if w.strip()]
+        out[key] = [v for v in (value or []) if isinstance(v, str)]
+    if out.get("older_than") is not None:
+        try:
+            out["older_than"] = max(1, int(float(out["older_than"])))
+        except (TypeError, ValueError):
+            out["older_than"] = None
     return out
 
 

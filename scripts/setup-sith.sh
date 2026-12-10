@@ -71,6 +71,7 @@ AUNDA_ENV="$ROOT/config/aunda.env"
 AUNDA_ARTIFACTS=""; AUNDA_SCOPE=""; AUNDA_AUTOAPPROVE_TTL=""
 AUNDA_PARALLELS_VM=""; AUNDA_PARALLELS_SSH=""; AUNDA_PARALLELS_SSH_KEY=""; AUNDA_WIFI_IFACE=""
 AUNDA_MITM_IFACE=""; AUNDA_MITM_PSK_FILE=""
+AUNDA_RADIUS_IFACE=""; AUNDA_RADIUS_EAP_USER_FILE=""
 # shellcheck disable=SC1090
 [[ -f "$AUNDA_ENV" ]] && source "$AUNDA_ENV"
 # Host-side Aunda helpers (auto-approve token, cve_lookup, external-data mode) + the workflow
@@ -91,6 +92,8 @@ if [[ -n "$AUNDA_PARALLELS_VM" ]]; then
   [[ -n "$AUNDA_WIFI_IFACE" ]]        && hermes config set plugins.entries.aunda-parallels.settings.wifi_iface "$AUNDA_WIFI_IFACE" >/dev/null
   [[ -n "$AUNDA_MITM_IFACE" ]]        && hermes config set plugins.entries.aunda-parallels.settings.mitm_iface "$AUNDA_MITM_IFACE" >/dev/null
   [[ -n "$AUNDA_MITM_PSK_FILE" ]]     && hermes config set plugins.entries.aunda-parallels.settings.mitm_psk_file "$AUNDA_MITM_PSK_FILE" >/dev/null
+  [[ -n "$AUNDA_RADIUS_IFACE" ]]      && hermes config set plugins.entries.aunda-parallels.settings.radius_iface "$AUNDA_RADIUS_IFACE" >/dev/null
+  [[ -n "$AUNDA_RADIUS_EAP_USER_FILE" ]] && hermes config set plugins.entries.aunda-parallels.settings.radius_eap_user_file "$AUNDA_RADIUS_EAP_USER_FILE" >/dev/null
   hermes config set plugins.entries.aunda-parallels.settings.scope "${AUNDA_SCOPE:-}" >/dev/null
   hermes config set plugins.entries.aunda-parallels.settings.autoapprove_ttl "${AUNDA_AUTOAPPROVE_TTL:-0}" >/dev/null
   hermes plugins enable aunda-parallels >/dev/null

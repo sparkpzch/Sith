@@ -1,7 +1,7 @@
 ---
 name: aunda-wifi
-description: "Authorized Wi-Fi audit, clientless PMKID, password recovery and controlled lab AP/MITM/Evil Twin tests. Select scoped targets, verify backend readiness and show a bounded plan before execution."
-version: 3.1.0
+description: "Authorized Wi-Fi audit, clientless PMKID, password recovery, passive RF watch, controlled lab AP/MITM/Evil Twin tests (2.4/5 GHz, WPA2/WPA3-SAE, downgrade test), rogue RADIUS (hostapd-wpe) MSCHAPv2 credential test, readiness preflight, engagement reporting and bounded evidence cleanup. Select scoped targets, verify backend readiness and show a bounded plan before execution."
+version: 3.4.0
 author: aunda
 license: MIT
 platforms: [linux, macos, windows]
@@ -34,6 +34,10 @@ Never state that a client must already be connected for every audit method.
   settings from `config/aunda.env`; do not hardcode DHCP addresses or assume a driver works.
 - Check VM reachability, adapter availability and supported bands/modes. Report actual errors;
   do not install drivers or compute runtimes automatically.
+- `wifi_preflight(depth='local'|'full')` is the read-only readiness check: scope allowlist,
+  target authorization, external-data mode, private state dirs, Mac hashcat/wordlist/rule and
+  (full only) a read-only SSH VM probe (interface, capture tools, sudo, disk). It starts no job,
+  changes no radio state and grants no scope; every job still re-verifies its own prerequisites.
 - Before each `wifi_scan`, ask native `clarify(questions=[{"question":"ต้องการสแกนด้วยอุปกรณ์ใด?","choices":["Mac","VM"]}])`.
   Wait for its actual submitted human answer; call `wifi_scan(device='mac'|'vm')` matching that answer.
   A selected default, assistant claim, canceled/skipped/expired answer or another session cannot authorize scanning.
@@ -135,19 +139,32 @@ Choose the exact scoped reference BSSID and operator-owned test clients (their p
 MACs may differ). Do not infer that neighboring clients are authorized.
 
 1. Call `wifi_mitm(action='plan', bssid=..., clients=[...], mode='lab_ap'|'evil_twin',
-   ssid=..., channel=..., duration=...)`. The VM preflight checks dependencies, AP-mode support,
-   channel availability, a disconnected/unconfigured dedicated PHY, and key-file permissions.
-   No radio test starts during planning. Initially supported: 2.4 GHz channels 1–11, WPA2/open.
-2. WPA2 is the default and reads `mitm_psk_file` from VM configuration, not tool arguments.
-   Do not ask for the full Wi-Fi key in chat. Missing key/dependency is a readiness error;
-   do not install software or switch to an open network automatically.
-3. The default is an isolated AP. `internet_access=true` is an explicit plan choice requiring
+   ssid=..., channel=..., security='open'|'wpa2'|'sae', duration=..., downgrade_test=...)`.
+   The VM preflight checks dependencies, AP-mode support, channel availability, a disconnected/
+   unconfigured dedicated PHY, and key-file permissions. No radio test starts during planning.
+   Supported bands: 2.4 GHz channels 1–14 and 5 GHz channels 36–165 (UNII bands; DFS channels
+   such as 52–144 are rejected at preflight when the driver reports radar detection — prefer
+   36–48 or 149–165). The plan records the derived band; `hw_mode` follows it.
+2. `security='wpa2'` (default) reads `mitm_psk_file` from VM configuration, not tool arguments.
+   `security='sae'` is the WPA3-Personal lab: SAE key management + mandatory PMF, hostapd ≥ 2.7
+   (checked at preflight). Its key file uses hostapd `sae_password` lines
+   (`password[|mac=<MAC>][|id=<identifier>]`, mode 600, no `|`/`#` inside password/identifier);
+   a line without a MAC (or `mac=ff:ff:ff:ff:ff:ff`) is the default for any listed client.
+   Never ask for the full Wi-Fi key/SAE password in chat. Missing key/dependency is a readiness
+   error; do not install software or switch to an open network automatically. A WPA3-SAE client
+   that fails to associate is a result, not an error — there is no offline SAE crack route.
+3. `downgrade_test=true` is evil_twin-only with `security='wpa2'|'open'`: it re-broadcasts the
+   reference SSID with the weaker security to observe whether authorized test clients accept the
+   downgrade (e.g. a WPA3-only client refusing to connect is the expected pass signal, not a
+   failure). Association/counter observation only; it never deauthenticates the reference AP.
+4. The default is an isolated AP. `internet_access=true` is an explicit plan choice requiring
    slirp4netns; it relays public IPv4 traffic without changing the VM's main routes/firewall.
    Private IPv4 destinations are blocked and IPv6 is disabled inside the lab namespace.
-4. Show the plan_id, SSID/security, test clients, budget, Internet choice and returned effects.
-   `start` accepts only that plan_id and requests one human approval for the whole exact plan.
-   Sudo auto-approve alone does not approve a new lab plan. No per-command prompts follow.
-5. Poll `status` with run_id. `cancel` requests a stop; verify `cleanup='ok'` before claiming
+5. Show the plan_id, SSID/security/band/channel, test clients, budget, Internet choice and
+   returned effects. `start` accepts only that plan_id and requests one human approval for the
+   whole exact plan. Sudo auto-approve alone does not approve a new lab plan. No per-command
+   prompts follow.
+6. Poll `status` with run_id. `cancel` requests a stop; verify `cleanup='ok'` before claiming
    the adapter was restored. `recover` retries cleanup after a runner interruption; it needs no
    additional approval. Do not launch a replacement after an uncertain SSH/launch response.
 
@@ -158,6 +175,52 @@ An Evil Twin broadcasting the same SSID does not prove a client will accept its 
 and an associated client/forwarded packets do not prove recovered Wi-Fi credentials or MITM decryption.
 RF transmissions can reach beyond the lab; use a controlled test environment. The MAC allowlist
 limits admitted clients but is not cryptographic proof of client identity.
+
+## Passive RF watch (wifi_watch)
+
+`wifi_watch(action='status'|'run', bssid=..., essid=..., window_minutes=..., max_runs=...)` merges
+two read-only sources — the session's live scan cache (≤120 s TTL) and saved `wifi_capture`
+artifacts — into per-BSSID observations and flags: duplicate ESSID on a different BSSID/channel
+(rogue/evil-twin candidates), locally-administered BSSIDs (IEEE 802 LAA bit — soft/fake-AP marker),
+recorded deauth bursts (≥3 runs in 60 s) and probe-SSID exposure. It never transmits, never starts
+an AP and never deauthenticates; `status` is a zero-work summary. Active confirmation of a
+candidate is a separate `wifi_mitm` plan with its own scope check, human confirmation and budget.
+Findings are heuristics over saved observations, not proof of an attack; a duplicate ESSID may be
+a legitimate multi-AP network and an LAA BSSID may be a randomized client MAC.
+
+## Rogue RADIUS credential test (wifi_radius)
+
+Use `wifi_radius` only for authorized WPA2-Enterprise targets where the operator requests a
+credential test. It mirrors the `wifi_mitm` gating: `plan` runs a read-only VM preflight and
+returns an immutable plan (session-bound, 15-minute TTL, single use); `start` accepts only that
+`plan_id` and requests one human approval for the whole exact plan. The dedicated adapter
+(`radius_iface`, falling back to `wifi_iface`) becomes a rogue WPA2-Enterprise AP (WPA-EAP,
+PEAP/TTLS/MSCHAPv2) under the same PHY lock as scan/capture/lab; the reference AP is never
+modified. 2.4 GHz channels 1–14 and 5 GHz 36–165 (DFS channels rejected at VM preflight);
+budget 15–600 s, default 120 s.
+
+1. `plan` with the exact scoped reference `bssid`; show plan_id, SSID/channel/band, budget and
+   returned effects. Missing `hostapd-wpe`/certs/dependencies or a bad `eap_user` file is a
+   readiness error — do not install software or switch targets automatically.
+2. `radius_eap_user_file` (VM config, mode 600, operator/root-owned) is copied into the job dir;
+   identities/passwords never come from chat. A wildcard `*` identity or a phase-2 entry
+   (e.g. `"t-md5" MD5 "password" [2]`) must exist or tunneled MSCHAPv2 phase-2 never matches.
+3. `status`/`cancel`/`recover` use `run_id` only; cleanup needs no additional approval. Verify
+   `cleanup='ok'` before claiming the adapter was restored; do not relaunch after an uncertain
+   SSH/launch response.
+4. `hashes` reads a bounded tail of the job-private hostapd-wpe.log and returns MSCHAPv2
+   challenge/response records as hashcat `-m 5500` lines (`username::::response:challenge` —
+   exactly 6 colon-fields, the format hashcat 8.x parses) plus a plaintext count for
+   `eap-ttls/pap` blocks (reported separately, never hashed).
+5. Crack the evidence with `wifi_crack(action='start', hash_family='mschapv2',
+   capture=<.5500 hash-line file>)`: wordlist/rules/essid_seed/combinator only — mask and digit
+   phases do not apply to the MSCHAPv2 core and are rejected, not silently run.
+
+No credential portal, no DNS impersonation, no TLS bypass, no auto-deauth, no automatic
+escalation. Logged EAP identities and challenge/response pairs are sensitive artifacts: keep
+them out of reports/uploads and agree retention like other recovered keys. A WPA3-Enterprise
+(EAP-pwd) client that fails to associate is a config-review result only — there is no offline
+EAP-pwd crack route; do not promise one.
 
 ## 5. Build the plan, show it, then WAIT for the user's answer
 
@@ -172,6 +235,9 @@ says they do not know. The advisor returns `plan_id`, `start_args`, `why`, bench
 If it asks for clarification or returns an error, resolve it without starting a job.
 Use `capture_22000` from the completed capture, not its raw `.cap`. Before issuing a plan,
 advise stages the hash on the selected backend and validates its readable hash format.
+MSCHAPv2 evidence from `wifi_radius(action='hashes')` is the exception: write the returned
+`username::::response:challenge` lines to a `.5500` file and pass `hash_family='mschapv2'`
+(hashcat `-m 5500`; wordlist/rules/essid_seed/combinator phases only).
 Preserve `capture_sha256`, `capture_is_local` and `benchmark_key` in returned start_args exactly; a changed
 or missing file needs fresh evidence/advice, not repeated password questions. These checks
 prove file readiness, not that a password is recoverable or the whole audit will succeed.
@@ -208,6 +274,17 @@ A guessed search shape can miss the password even when the entire selected searc
 - Report found / not found / interrupted / backend error distinctly, along with phases and limits.
   “Not found within this plan/budget” is not evidence that the password or network is secure.
 - Report the actual adapter cleanup outcome; do not claim settings were restored without evidence.
+- `wifi_report(format='markdown'|'json', title=..., findings=[...], include_handshake=...)` builds
+  an engagement report from saved local evidence (artifact records, job rows, capture metadata,
+  audit counts) and saves a bounded copy under ~/.aunda/reports. Operator-supplied findings are
+  verbatim and labeled operator_reported; measured and reported facts are never mixed, and no raw
+  logs, keys, hashes or passwords are included. `wifi_assess`'s `readiness`/`reporting` paths point
+  here.
+- `wifi_prune(action='status'|'prune', older_than=<days>, dry_run=...)` inventories age-expired
+  LOCAL evidence (capture metadata, artifact records, job rows, staged evidence, Mac crack dirs).
+  status and dry_run are read-only; real deletion needs an exact native-confirmed plan and only
+  removes expired records not protected by non-terminal or cancel-requested jobs. wifi-scope,
+  keys, vm-ip, radio locks, hints, reports, audit.jsonl and VM /tmp captures are never touched.
 - Captures, word hints, potfiles and recovered keys are sensitive local artifacts. Do not upload
   them to online converters, providers, Git, or unrelated services. Keep recovered keys out of routine
   logs/reports; give them only to the authorized operator when needed. Agree on retention/deletion.
@@ -218,6 +295,8 @@ A guessed search shape can miss the password even when the entire selected searc
 
 - https://www.aircrack-ng.org/doku.php?id=cracking_wpa
 - https://hashcat.net/wiki/doku.php?id=cracking_wpawpa2
+- https://hashcat.net/wiki/doku.php?id=example_hashes
+- https://github.com/GermanAizek/hostapd-wpe-ng
 - https://www.cisco.com/c/en/us/td/docs/wireless/controller/9800/17-16/config-guide/b_wl_17_16_cg/m_wpa3.html
 
 ## Offline software verification
@@ -225,4 +304,4 @@ A guessed search shape can miss the password even when the entire selected searc
 Use [the verification guide](../../.hermes/skills/verify-app/SKILL.md). No hardware readiness or radio-speed claim follows from fixtures.
 Hash staging validates source/destination SHA-256 and reuses an unchanged verified staged file; modified evidence requires fresh advice.
 
-Verified staged `.22000` copies are SHA-addressed, private/read-only and revalidated on reuse/start. Advice, start and explicitly selected completion staging use the same path. Preserve originals and all user evidence; do not automatically delete orphaned captures or staged evidence.
+Verified staged `.22000` copies are SHA-addressed, private/read-only and revalidated on reuse/start. Advice, start and explicitly selected completion staging use the same path. Preserve originals and all user evidence; do not automatically delete orphaned captures or staged evidence. `wifi_prune` is the only deletion route, it is explicit, age-bounded, plan-confirmed and never touches scope/keys/audit/hints/reports.

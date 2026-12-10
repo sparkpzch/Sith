@@ -24,6 +24,161 @@ def module(name, path):
 ap = module("wifi_advisor", "plugins/aunda-parallels/__init__.py")
 
 
+class HashFamily(unittest.TestCase):
+    """hash_family routes wifi_crack between WPA/WPA2-PSK (.22000 / -m 22000) and the
+    rogue-RADIUS MSCHAPv2 family (.5500 / -m 5500). Unknown families fail closed."""
+
+    def test_resolution(self):
+        self.assertEqual(ap._hash_family({'hash_family': 'pka'}), 'pka')
+        self.assertEqual(ap._hash_family({'hash_family': 'mschapv2'}), 'mschapv2')
+        self.assertEqual(ap._hash_family({'hash_family': 'MSCHAPV2'}), 'mschapv2')  # case-folded
+        self.assertEqual(ap._hash_family({}), 'pka')                    # omitted → PSK
+        self.assertEqual(ap._hash_family({'hash_family': None}), 'pka')
+        self.assertEqual(ap._hash_family({'hash_family': ''}), 'pka')
+        self.assertEqual(ap._HASH_FAMILY_MODE['mschapv2'], 5500)
+        self.assertEqual(ap._HASH_FAMILY_FILE['mschapv2'], '.5500')
+
+    def test_unknown_family_fails_closed(self):
+        for value in ('psk', 'PMKID', 'netntlm', ' 22000 '):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                ap._hash_family({'hash_family': value})
+        # Non-strings fail closed too (AttributeError from .strip(); the SCHEMA enum keeps
+        # well-behaved callers to the two known families, so this is defense in depth only).
+        for value in (22000, True):
+            with self.subTest(value=value), self.assertRaises((ValueError, AttributeError)):
+                ap._hash_family({'hash_family': value})
+
+    def test_mschapv2_start_rejects_mask_and_non_pka_phase_order(self):
+        # No wordlist/rule needed for these guards: they fire before any file is touched.
+        for extra in ({'attack': 'mask', 'mask': '?d?d?d?d'},
+                      {'attack': 'auto', 'phase_order': 'mask,digits8'}):
+            with self.subTest(extra=extra):
+                result = json.loads(ap.wifi_crack(None, dict({'action': 'start', 'capture': '/tmp/x.5500',
+                                                              'hash_family': 'mschapv2',
+                                                              'capture_is_local': True}, **extra)))
+                self.assertIn('error', result)
+                self.assertIn('mschapv2', result['error'])
+
+    def test_mschapv2_digest_reads_six_field_log_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / 'h.5500'
+            good.write_text('alice::::' + 'a' * 48 + ':' + 'b' * 16 + '\n')
+            result = mock.Mock(stdout='deadbeef' * 8, returncode=0)
+            with mock.patch.object(ap, '_crack_exec', return_value=result):
+                self.assertEqual(ap._mschapv2_digest(None, 'mac', str(good)), 'deadbeef' * 8)
+                # the validation script must be the 6-field awk, not the 22000 WPA-field one
+                script = ap._crack_exec.call_args.args[2]
+                self.assertIn("NF != 6", script)
+                self.assertIn('$5', script)
+                self.assertIn('$6', script)
+            result.returncode = 1
+            with mock.patch.object(ap, '_crack_exec', return_value=result), self.assertRaises(ValueError):
+                ap._mschapv2_digest(None, 'mac', str(good))
+            result.returncode = 0
+            result.stdout = 'notadigest'
+            with mock.patch.object(ap, '_crack_exec', return_value=result), self.assertRaises(ValueError):
+                ap._mschapv2_digest(None, 'mac', str(good))
+
+    def test_verified_crack_input_requires_family_matching_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cap = Path(tmp) / 'c.5500'
+            cap.write_text('alice::::' + 'a' * 48 + ':' + 'b' * 16 + '\n')
+            result = mock.Mock(stdout='deadbeef' * 8, returncode=0)
+            with mock.patch.object(ap, '_crack_exec', return_value=result):
+                self.assertEqual(ap._verified_crack_input(None, 'mac', str(cap), True, 'mschapv2'),
+                                 (str(cap), 'deadbeef' * 8))
+            # .cap evidence is rejected for both families
+            raw = Path(tmp) / 'c.cap'
+            raw.write_text('raw')
+            with mock.patch.object(ap, '_crack_exec', return_value=result), self.assertRaises(ValueError):
+                ap._verified_crack_input(None, 'mac', str(raw), True, 'pka')
+            with mock.patch.object(ap, '_crack_exec', return_value=result), self.assertRaises(ValueError):
+                ap._verified_crack_input(None, 'mac', str(raw), True, 'mschapv2')
+            # mschapv2 capture with a .22000 suffix is rejected too
+            wrong = Path(tmp) / 'c.22000'
+            wrong.write_text('x')
+            with mock.patch.object(ap, '_crack_exec', return_value=result), self.assertRaises(ValueError):
+                ap._verified_crack_input(None, 'mac', str(wrong), True, 'mschapv2')
+
+    def test_parse_show_mode_5500_rsplit(self):
+        block = ('r4ulcl::::' + 'a' * 48 + ':' + 'b' * 16 + ':hunter2\n'
+                 'bob::::' + 'c' * 48 + ':' + 'd' * 16 + ':pass:word\n')
+        keys = ap._parse_show(block.splitlines(), mode=5500)
+        # password is everything after the LAST ':' (the 5500 hash line itself contains ':')
+        self.assertEqual(keys, [{'username': 'r4ulcl', 'password': 'hunter2'},
+                                {'username': 'bob', 'password': 'word'}])
+
+    def test_crack_launch_script_5500_uses_capture_directly(self):
+        plan = [('wordlist', '-m 5500 -a 0 "$H" "$W" -r "$R"')]
+        script = ap._crack_launch_script('/job', '/job/hash.5500', 1800, 600, plan, None,
+                                         'hashcat', '', mode=5500, suffix='.5500')
+        self.assertIn('MODE=5500', script)
+        self.assertIn('H="$CAP"', script)
+        self.assertNotIn('hcxpcapngtool', script)   # no conversion for prebuilt 5500 lines
+        script_pka = ap._crack_launch_script('/job', '/job/cap.22000', 1800, 600, plan, None,
+                                             'hashcat', '', mode=22000, suffix='.22000')
+        self.assertIn('hcxpcapngtool', script_pka)  # PSK evidence still converts pcapng
+
+    def test_crack_methods_5500_phase_filtering_and_family_output(self):
+        def fake_exec(ctx, backend, script, timeout=45):
+            return mock.Mock(stdout='WLN=1000\nRULEN=10\n', returncode=0)
+
+        with mock.patch.object(ap, '_crack_exec', side_effect=fake_exec), \
+                mock.patch.object(ap, '_backend_hashrate', return_value=1.0):   # 1 H/s → etas > 0
+            rows = ap._crack_methods(None, 'mac', 'hashcat', '', '/tmp/wl', '/tmp/rule', 'Jpn', None,
+                                     ['mask', 'wordlist', 'rules', 'essid_seed', 'combinator',
+                                      'digits8', 'lower8', 'phone_th'], mode=5500)
+            names = [r['method'] for r in rows['methods']]
+            self.assertEqual(names, ['wordlist', 'rules', 'essid_seed', 'combinator'])
+            self.assertEqual(rows['hash_family'], 'mschapv2')
+            self.assertEqual(rows['mode'], 5500)
+            self.assertTrue(all(r['eta_seconds'] and r['eta_seconds'] > 0 for r in rows['methods']))
+            self.assertIn('combinator', rows['custom'])   # 5500 hint text, not the mask hint
+
+    def test_crack_methods_json_5500_shape(self):
+        with mock.patch.object(ap, '_crack_exec',
+                               side_effect=lambda ctx, backend, script, timeout=45:
+                               mock.Mock(stdout='WLN=1000\nRULEN=10\n', returncode=0)), \
+                mock.patch.object(ap, '_backend_hashrate', return_value=1.0e6):
+            text = ap._crack_methods_json(None, 'mac', 'hashcat', '', '/tmp/wl', '/tmp/rule', 'Jpn',
+                                          None, ['wordlist', 'mask'], mode=5500)
+        data = json.loads(text)
+        self.assertEqual([m['method'] for m in data['methods']], ['wordlist'])
+        self.assertEqual(data['hash_family'], 'mschapv2')
+        self.assertEqual(data['mode'], 5500)
+
+    def test_start_flow_records_hash_family_and_5500_status(self):
+        """Full mschapv2 start: verified evidence → launch → status reports family and phases."""
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict('os.environ', {'HOME': tmp}):
+            cap = Path(tmp) / 'cap.5500'
+            cap.write_text('alice::::' + 'a' * 48 + ':' + 'b' * 16 + '\n')
+
+            def fake_exec(ctx, backend, script, timeout=45):
+                if 'echo "STATE=' in script:   # status script
+                    return mock.Mock(stdout='STATE=done\nPHASE=wordlist\nALIVE=no\n'
+                                            'SHOW:\nENDSHOW\nLOGTAIL:\nENDLOG\n', returncode=0)
+                if 'awk' in script:            # mschapv2 evidence digest
+                    return mock.Mock(stdout='deadbeef' * 8, returncode=0)
+                return mock.Mock(stdout='STARTED', returncode=0)   # launch
+
+            with mock.patch.object(ap, '_crack_exec', side_effect=fake_exec), \
+                    mock.patch.object(ap, '_crack_backend_setup',
+                                      return_value=('hashcat', '', '/tmp/wl', '/tmp/rule')), \
+                    mock.patch.object(ap, '_backend_hashrate', return_value=1.0e6):
+                result = json.loads(ap.wifi_crack(None, {'action': 'start', 'capture': str(cap),
+                                                         'hash_family': 'mschapv2',
+                                                         'capture_is_local': True,
+                                                         'attack': 'wordlist', 'wordlist': '/tmp/wl'}))
+            self.assertNotIn('error', result)
+            self.assertEqual(result.get('hash_family'), 'mschapv2')
+            self.assertEqual(result.get('state'), 'done')
+            self.assertEqual(result.get('phases'), ['wordlist'])
+            self.assertRegex(result.get('run_id', ''), '^[0-9a-f]{12}$')
+            # the job record landed under the patched HOME
+            self.assertTrue((Path(tmp) / '.aunda/jobs' / (result['run_id'] + '.json')).exists())
+
+
 class Advice(unittest.TestCase):
     def test_real_capture_preflight_rejects_raw_missing_empty_and_html_before_plan(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -42,7 +42,8 @@ def _remote(api, ctx, action, payload):
 
 
 def _configuration(ctx, args):
-    allowed = {'action', 'mode', 'bssid', 'ssid', 'clients', 'channel', 'duration', 'internet_access', 'security'}
+    allowed = {'action', 'mode', 'bssid', 'ssid', 'clients', 'channel', 'duration',
+               'internet_access', 'security', 'downgrade_test'}
     if set(args) - allowed:
         raise ValueError('Unknown plan fields: ' + ', '.join(sorted(set(args) - allowed)))
     mode = args.get('mode', 'lab_ap')
@@ -56,6 +57,7 @@ def _configuration(ctx, args):
         'duration': args.get('duration', 120),
         'internet_access': args.get('internet_access', False),
         'security': args.get('security', 'wpa2'),
+        'downgrade_test': args.get('downgrade_test', False),
         'psk_file': ctx.get_config('mitm_psk_file', default='') or '',
     })
 
@@ -103,6 +105,14 @@ def handle(api, ctx, args, session_id=''):
             ]
             if c['mode'] == 'evil_twin':
                 effects.append('Broadcasts the supplied SSID; an existing client may reject its security/key. No automatic deauth.')
+            if c['security'] == 'sae':
+                effects.append('WPA3-Personal lab: SAE key management + mandatory PMF. SAE passwords are read from the configured '
+                               'mitm_psk_file in the VM (password[|mac=<MAC>][|id=<identifier>] lines, mode 600), never from chat. '
+                               'A WPA3-SAE client that fails to associate is a result, not an error; there is no offline SAE crack route.')
+            if c.get('downgrade_test'):
+                effects.append('Downgrade test: the reference SSID is re-broadcast with the selected weaker security (wpa2/open). '
+                               'Authorized test clients that accept the downgrade will associate; a WPA3-only client may simply '
+                               'fail to connect — that is the expected pass signal, not an error. Association/counter observation only.')
             if c['internet_access']:
                 effects.append('Relays authorized client traffic to public Internet using the VM uplink; private IPv4 destinations are blocked.')
             else:
@@ -161,16 +171,20 @@ def handle(api, ctx, args, session_id=''):
 
 SCHEMA = {
     'name': 'wifi_mitm',
-    'description': 'Controlled Wi-Fi lab AP/Evil Twin and optional Internet relay for authorized test clients. plan performs read-only VM preflight and returns an immutable plan; show its effects, then start requests one human approval. No deauth, credential portal, DNS impersonation or TLS bypass. Defaults: WPA2, isolated AP, 120s. WPA2 key stays in configured mitm_psk_file in the VM. AP mode/dedicated disconnected PHY required. status/cancel/recover use run_id; cleanup does not need approval. A connection/counter is not proof of decrypted traffic or TLS failure.',
+    'description': 'Controlled Wi-Fi lab AP/Evil Twin and optional Internet relay for authorized test clients. plan performs read-only VM preflight and returns an immutable plan; show its effects, then start requests one human approval. No deauth, credential portal, DNS impersonation or TLS bypass. Defaults: WPA2, isolated AP, 120s. Keys stay in configured mitm_psk_file in the VM. 2.4 GHz (1–14) and 5 GHz (36–165) channels; security open|wpa2|sae (sae = WPA3-Personal lab, hostapd >= 2.7). downgrade_test re-broadcasts a reference SSID with weaker security (evil_twin only) to observe client downgrade behavior. AP mode/dedicated disconnected PHY required. status/cancel/recover use run_id; cleanup does not need approval. A connection/counter is not proof of decrypted traffic or TLS failure.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['plan', 'start', 'status', 'cancel', 'recover'], 'default': 'plan'},
         'mode': {'type': 'string', 'enum': ['lab_ap', 'evil_twin'], 'default': 'lab_ap'},
         'bssid': {'type': 'string', 'description': 'Exact authorized reference AP BSSID; must already be in wifi_scope'},
         'ssid': {'type': 'string', 'description': 'Lab SSID or explicitly supplied reference SSID for evil_twin; 1–32 UTF-8 bytes'},
         'clients': {'type': 'array', 'minItems': 1, 'maxItems': 16, 'items': {'type': 'string'}, 'description': 'MACs of authorized test devices; account for per-network randomized MACs'},
-        'channel': {'type': 'integer', 'minimum': 1, 'maximum': 11, 'default': 6},
+        'channel': {'type': 'integer', 'minimum': 1, 'maximum': 165, 'default': 6,
+                    'description': '1–14 = 2.4 GHz; 36–165 = 5 GHz. DFS 5 GHz channels are rejected at VM preflight (radar detection); use 36–48 or 149–165.'},
         'duration': {'type': 'integer', 'minimum': 15, 'maximum': 600, 'default': 120},
-        'security': {'type': 'string', 'enum': ['wpa2', 'open'], 'default': 'wpa2', 'description': 'Open is an explicit test choice, never an automatic fallback'},
+        'security': {'type': 'string', 'enum': ['wpa2', 'open', 'sae'], 'default': 'wpa2',
+                     'description': 'sae = WPA3-Personal lab (SAE + mandatory PMF); passwords from the VM mitm_psk_file. Open is an explicit test choice, never an automatic fallback.'},
+        'downgrade_test': {'type': 'boolean', 'default': False,
+                           'description': 'evil_twin only: re-broadcast the reference SSID with wpa2/open to observe whether authorized clients accept the downgrade. A WPA3-only client failing to connect is the expected pass signal. Requires the reference ssid and a scope-listed bssid.'},
         'internet_access': {'type': 'boolean', 'default': False, 'description': 'Explicitly relay test-client traffic to the public Internet; requires slirp4netns'},
         'plan_id': {'type': 'string', 'description': 'From plan; only parameter accepted by start'},
         'run_id': {'type': 'string', 'description': 'From start; required by status/cancel/recover'},

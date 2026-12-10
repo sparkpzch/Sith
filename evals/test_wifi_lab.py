@@ -33,9 +33,21 @@ class Context:
         return {'wifi_iface': 'wlan9', 'mitm_iface': '', 'mitm_psk_file': ''}.get(key, default)
 
 
+class PskContext:
+    """Context with a configured mitm_psk_file for SAE lab tests."""
+    def __init__(self, psk_file):
+        self.psk_file = psk_file
+
+    def get_config(self, key, default=None):
+        return {'wifi_iface': 'wlan9', 'mitm_iface': '', 'mitm_psk_file': self.psk_file}.get(key, default)
+
+
 class Plans(unittest.TestCase):
     def setUp(self):
         mitm._plans.clear()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
         self.audit = mock.Mock()
         self.approve = mock.Mock(return_value=True)
         self.remote = mock.patch.object(mitm, '_remote', return_value={'ready': True, 'phy': 'phy9'})
@@ -45,8 +57,8 @@ class Plans(unittest.TestCase):
                     'ask_once': self.approve, '_audit': self.audit,
                     '_save_artifact': mock.Mock(), '_runs_on': lambda *a: 'Kali VM'}
 
-    def request(self, args, session='test'):
-        return json.loads(mitm.handle(self.api, Context(), args, session))
+    def request(self, args, session='test', ctx=None):
+        return json.loads(mitm.handle(self.api, ctx or Context(), args, session))
 
     def plan(self, **kwargs):
         return self.request(dict({'action': 'plan', 'bssid': MAC, 'clients': [CLIENT],
@@ -114,12 +126,58 @@ class Plans(unittest.TestCase):
 
     def test_invalid_input_never_reaches_vm(self):
         for args in ({'clients': []}, {'clients': ['ff:ff:ff:ff:ff:ff']},
-                     {'ssid': 'bad\ninterface=eth0'}, {'duration': 0}, {'channel': 36},
-                     {'security': 'wpa2'}, {'internet_access': 'true'},
-                     {'mode': 'evil_twin', 'ssid': ''}, {'psk_file': '/etc/shadow'}):
+                     {'ssid': 'bad\ninterface=eth0'}, {'duration': 0},
+                     {'channel': 15}, {'channel': 200}, {'channel': '36'},
+                     {'security': 'wpa2'}, {'security': 'wpa3'},
+                     {'internet_access': 'true'},
+                     {'mode': 'evil_twin', 'ssid': ''}, {'psk_file': '/etc/shadow'},
+                     {'downgrade_test': 'true'},
+                     {'mode': 'lab_ap', 'security': 'wpa2', 'downgrade_test': True}):
             with self.subTest(args=args):
                 self.assertIn('error', self.plan(**args))
         self.call.assert_not_called()
+
+    def test_five_ghz_channels_are_valid_and_bands_are_derived(self):
+        p = self.plan(channel=36)
+        self.assertEqual(p['config']['band'], '5 GHz')
+        self.assertEqual(rt.channel_frequency(36, '5 GHz'), 5180)
+        self.assertEqual(rt.channel_frequency(165, '5 GHz'), 5825)
+        self.assertEqual(rt.channel_frequency(14, '2.4 GHz'), 2484)
+        self.assertEqual(rt.channel_frequency(6, '2.4 GHz'), 2437)
+        self.assertIsNone(rt.channel_frequency(36, '2.4 GHz'))
+        p = self.request(dict(p['start_args']))
+        self.assertRegex(p['run_id'], '^[0-9a-f]{12}$')
+
+    def test_downgrade_test_needs_evil_twin_with_weaker_security(self):
+        psk = self.path / 'psk'
+        psk.write_text('00:00:00:00:00:00 downgrade-fixture\n')
+        psk.chmod(0o600)
+        ctx = PskContext(str(psk))
+        p = self.request(dict({'action': 'plan', 'bssid': MAC, 'clients': [CLIENT],
+                               'mode': 'evil_twin', 'ssid': 'Ref-Net', 'security': 'wpa2',
+                               'downgrade_test': True}), ctx=ctx)
+        self.assertTrue(p['config']['downgrade_test'])
+        self.assertTrue(any('Downgrade test' in x for x in p['effects']))
+        for args in ({'mode': 'lab_ap', 'security': 'wpa2', 'downgrade_test': True},
+                     {'mode': 'evil_twin', 'ssid': 'Ref-Net', 'security': 'sae', 'downgrade_test': True}):
+            with self.subTest(args=args):
+                result = self.request(dict({'action': 'plan', 'bssid': MAC, 'clients': [CLIENT]}, **args), ctx=ctx)
+                self.assertIn('error', result)
+        self.assertFalse(any(x.args[2] == 'launch' for x in self.call.call_args_list))
+
+    def test_sae_lab_security_requires_configured_key_file(self):
+        # mitm_psk_file is empty in Context, so sae must fail closed before the VM.
+        self.assertIn('error', self.plan(security='sae'))
+        psk = self.path / 'sae'
+        psk.write_text('lab-passphrase\n')
+        psk.chmod(0o600)
+        p = self.request(dict({'action': 'plan', 'bssid': MAC, 'clients': [CLIENT],
+                               'security': 'sae'}), ctx=PskContext(str(psk)))
+        self.assertIn('plan_id', p)
+        self.assertEqual(p['config']['security'], 'sae')
+        self.assertTrue(any('WPA3-Personal lab' in x for x in p['effects']))
+        # The secret never appears in the plan/config/plan_id surface.
+        self.assertNotIn('lab-passphrase', json.dumps(p))
 
     def test_remote_payload_is_shell_quoted_and_contains_no_secret(self):
         api = {'_ssh_exec': mock.Mock(return_value=subprocess.CompletedProcess([], 0, '{"ready": true}', ''))}
@@ -154,6 +212,82 @@ class Runtime(unittest.TestCase):
         key.chmod(0o644)
         with self.assertRaises(ValueError):
             rt.check_psk(c)
+
+    def write_sae(self, text):
+        key = self.path / 'sae-keys'
+        key.write_text(text)
+        key.chmod(0o600)
+        return key
+
+    def test_sae_password_file_encoding_coverage_and_config(self):
+        key = self.write_sae('lab-passphrase\n'
+                             'client-pass|mac=' + CLIENT + '|id=sta1\n'
+                             'wild-pass|mac=ff:ff:ff:ff:ff:ff\n')
+        c = config(security='sae', psk_file=str(key))
+        rows = rt._sae_rows(key, c['clients'])
+        self.assertEqual(rows[0], ('lab-passphrase', None, None))
+        self.assertEqual(rows[1], ('client-pass', CLIENT, 'sta1'))
+        self.assertEqual(rows[2], ('wild-pass', 'ff:ff:ff:ff:ff:ff', None))
+        rt.check_psk(c)  # mode 600 + covered clients
+        text = rt.hostapd_config(c, self.path)
+        self.assertIn('wpa_key_mgmt=SAE', text)
+        self.assertIn('ieee80211w=2', text)
+        self.assertIn('sae_password=lab-passphrase\n', text)
+        self.assertIn('sae_password=client-pass|mac=' + CLIENT + '|id=sta1\n', text)
+        self.assertIn('hw_mode=g', text)  # default channel 6 stays 2.4 GHz
+
+    def test_sae_file_rejects_unknown_mac_bad_rows_and_uncovered_clients(self):
+        # A row binding a password to a MAC outside the selected clients.
+        key = self.write_sae('pw|mac=02:11:22:33:44:56\n')
+        c = config(security='sae', psk_file=str(key))
+        with self.assertRaisesRegex(ValueError, 'selected test clients'):
+            rt.check_psk(c)
+        # A row whose structure hostapd would not parse (pipe/control characters).
+        key = self.write_sae('pw|mac=02:aa:bb:cc:dd:ee|id=a|b\n')
+        with self.assertRaisesRegex(ValueError, 'Invalid SAE password line'):
+            rt.check_psk(c)
+        # Per-client rows that do not cover every selected client.
+        key = self.write_sae('pw|mac=02:aa:bb:cc:dd:ee\n')
+        c2 = config(security='sae', psk_file=str(key), clients=[CLIENT, '02:00:00:00:00:01'])
+        with self.assertRaisesRegex(ValueError, 'does not cover'):
+            rt.check_psk(c2)
+        # Empty file and world-readable file.
+        key = self.write_sae('# only comments\n')
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            rt.check_psk(config(security='sae', psk_file=str(key)))
+        key = self.write_sae('lab-passphrase\n')
+        key.chmod(0o644)
+        with self.assertRaises(ValueError):
+            rt.check_psk(config(security='sae', psk_file=str(key)))
+
+    def test_five_ghz_channel_derives_band_and_frequency(self):
+        self.assertEqual(rt.validate(config(channel=36))['band'], '5 GHz')
+        self.assertEqual(rt.validate(config(channel=149))['band'], '5 GHz')
+        self.assertEqual(rt.validate(config(channel=6))['band'], '2.4 GHz')
+        self.assertEqual(rt.validate(config(channel=14))['band'], '2.4 GHz')
+        text = rt.hostapd_config(rt.validate(config(channel=36)), self.path)
+        self.assertIn('hw_mode=a', text)
+        self.assertIn('channel=36', text)
+        for bad in (15, 200, 0, '36', 52.0):
+            with self.subTest(channel=bad):
+                with self.assertRaises(ValueError):
+                    rt.validate(config(channel=bad))
+
+    def test_downgrade_test_rules(self):
+        c = rt.validate(config(mode='evil_twin', ssid='Ref-Net', security='wpa2',
+                               psk_file=str(self.path / 'psk'), downgrade_test=True))
+        self.assertTrue(c['downgrade_test'])
+        self.assertTrue(rt.validate(config(mode='evil_twin', ssid='Ref-Net',
+                                           security='open', downgrade_test=True))['downgrade_test'])
+        for kwargs in ({'mode': 'lab_ap', 'security': 'wpa2'},
+                       {'mode': 'evil_twin', 'ssid': 'Ref-Net', 'security': 'sae'},
+                       {'mode': 'evil_twin', 'ssid': 'Ref-Net', 'security': 'wpa2',
+                        'downgrade_test': 'yes'}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    rt.validate(config(**kwargs))
+        # Default remains off for ordinary lab plans.
+        self.assertFalse(rt.validate(config())['downgrade_test'])
 
     def test_config_is_station_scoped_and_ssid_cannot_inject_settings(self):
         c = config(ssid='Lab=01')
