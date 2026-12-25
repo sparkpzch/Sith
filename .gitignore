@@ -29,5 +29,5 @@ __pycache__/
 # Retired installation archive (includes private config and Git history)
 migration/jedi/
 
-# Local offline Wi-Fi verification evidence and native build
-/tmp/wifi-audit-evidence/
+# Temporary local artifacts & verification logs
+tmp/
